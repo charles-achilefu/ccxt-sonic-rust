@@ -215,3 +215,33 @@ RUSTFLAGS="-C target-cpu=native" \
 It separately measures Serde parsing, Sonic parsing, Sonic parsing plus typed
 normalization, and Sonic parsing plus the optional Serde compatibility egress
 for REST and WebSocket corpora from all five venues.
+
+The opt-in live terminal dashboard is isolated in a utility crate, so Ratatui
+and Crossterm are not dependencies of the production library. Enable its `ui`
+feature explicitly:
+
+```bash
+cargo run --release -p ccxt-binance-ws-bench \
+  --features ui -- btcusdt
+```
+
+The dashboard consumes public Binance `aggTrade` and one-minute kline streams.
+It shows native Sonic-versus-Serde parse latency, p50/p95/p99, rolling
+sparklines, relative speedup, event-to-receive latency, message throughput, and
+parser/conversion integrity. Press `q`, `Esc`, or Ctrl-C to exit. It requires
+network access but no API credentials.
+
+For a live capture followed by a Criterion replay of ten one-second kline
+streams:
+
+```bash
+RUSTFLAGS="-C target-cpu=native" \
+  cargo bench --bench binance_kline_1s_top10
+```
+
+Configure it with `BINANCE_SYMBOLS` (exactly ten comma-separated symbols),
+`KLINE_CAPTURE_MESSAGES`, `KLINE_CAPTURE_TIMEOUT_SECS`, `BINANCE_WS_ENDPOINT`,
+and `BINANCE_KLINE_CORPUS`. Network capture and corpus validation happen before
+the timed replay. Both live tools construct a real `sonic_rs::Value`; any Serde
+compatibility conversion used to compare values happens outside the timed Sonic
+parse.

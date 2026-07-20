@@ -2,7 +2,8 @@ use std::{env, fs, hint::black_box, path::PathBuf, time::Duration};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::Value as LegacyValue;
+use sonic_rs::Value as SonicValue;
 use tokio::time::{Instant, timeout_at};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -46,14 +47,14 @@ fn bench_top10_kline_1s(c: &mut Criterion) {
     group.bench_function("sonic-rs", |b| {
         b.iter(|| {
             for payload in black_box(&messages) {
-                black_box(sonic_rs::from_slice::<Value>(payload).unwrap());
+                black_box(sonic_rs::from_slice::<SonicValue>(payload).unwrap());
             }
         })
     });
     group.bench_function("serde_json", |b| {
         b.iter(|| {
             for payload in black_box(&messages) {
-                black_box(serde_json::from_slice::<Value>(payload).unwrap());
+                black_box(serde_json::from_slice::<LegacyValue>(payload).unwrap());
             }
         })
     });
@@ -105,11 +106,13 @@ async fn capture(stream_path: &str, target: usize, timeout_secs: u64) -> Vec<Vec
 fn validate_corpus(messages: &[Vec<u8>]) {
     assert!(!messages.is_empty(), "no messages captured");
     for (index, payload) in messages.iter().enumerate() {
-        let sonic = sonic_rs::from_slice::<Value>(payload)
+        let sonic = sonic_rs::from_slice::<SonicValue>(payload)
             .unwrap_or_else(|error| panic!("sonic-rs rejected message {index}: {error}"));
-        let serde = serde_json::from_slice::<Value>(payload)
+        let serde = serde_json::from_slice::<LegacyValue>(payload)
             .unwrap_or_else(|error| panic!("serde_json rejected message {index}: {error}"));
-        assert_eq!(sonic, serde, "parser mismatch at message {index}");
+        let sonic_legacy = serde_json::to_value(&sonic)
+            .unwrap_or_else(|error| panic!("Sonic conversion failed at message {index}: {error}"));
+        assert_eq!(sonic_legacy, serde, "parser mismatch at message {index}");
         assert_eq!(sonic["data"]["e"], "kline", "non-kline message at {index}");
         assert_eq!(sonic["data"]["k"]["i"], "1s", "non-1s kline at {index}");
     }

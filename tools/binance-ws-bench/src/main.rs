@@ -15,12 +15,13 @@ use futures_util::{SinkExt, StreamExt};
 use ratatui::{
     Terminal,
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap},
+    widgets::{Block, BorderType, Borders, Cell, Gauge, Paragraph, Row, Sparkline, Table, Wrap},
 };
-use serde_json::Value;
+use serde_json::Value as LegacyValue;
+use sonic_rs::Value as SonicValue;
 use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
@@ -71,6 +72,7 @@ impl Samples {
     }
 
     fn snapshot(&self) -> SampleView {
+        let trend = self.values.iter().copied().collect();
         let mut values: Vec<_> = self.values.iter().copied().collect();
         values.sort_unstable();
         SampleView {
@@ -84,6 +86,7 @@ impl Samples {
             p50: percentile(&values, 50),
             p95: percentile(&values, 95),
             p99: percentile(&values, 99),
+            trend,
         }
     }
 }
@@ -96,6 +99,7 @@ struct SampleView {
     p50: u64,
     p95: u64,
     p99: u64,
+    trend: Vec<u64>,
 }
 
 fn percentile(sorted: &[u64], percentile: usize) -> u64 {
@@ -113,6 +117,7 @@ struct AppState {
     serde: [Samples; 2],
     event_latency_ms: [Samples; 2],
     parser_errors: [u64; 2],
+    conversion_errors: u64,
     mismatches: u64,
     messages: u64,
     latest_trade: String,
@@ -128,6 +133,7 @@ impl Default for AppState {
             serde: Default::default(),
             event_latency_ms: Default::default(),
             parser_errors: [0; 2],
+            conversion_errors: 0,
             mismatches: 0,
             messages: 0,
             latest_trade: "waiting for aggTrade".into(),
@@ -271,7 +277,14 @@ fn benchmark_message(bytes: &[u8], state: &Arc<Mutex<AppState>>) {
         (sonic, sonic_ns, serde, serde_ns)
     };
 
-    let canonical = sonic.as_ref().ok().or_else(|| serde.as_ref().ok());
+    // Convert only after the timed native Sonic parse. The compatibility tree
+    // is used for value comparison and the dashboard's human-readable fields.
+    let sonic_legacy = sonic
+        .as_ref()
+        .ok()
+        .and_then(|value| serde_json::to_value(value).ok());
+    let sonic_conversion_failed = sonic.is_ok() && sonic_legacy.is_none();
+    let canonical = sonic_legacy.as_ref().or_else(|| serde.as_ref().ok());
     let feed = canonical.and_then(classify);
     let mut app = state.lock().unwrap_or_else(|e| e.into_inner());
     app.messages += 1;
@@ -291,7 +304,10 @@ fn benchmark_message(bytes: &[u8], state: &Arc<Mutex<AppState>>) {
     } else {
         app.parser_errors[1] += 1;
     }
-    if let (Ok(left), Ok(right)) = (&sonic, &serde)
+    if sonic_conversion_failed {
+        app.conversion_errors += 1;
+    }
+    if let (Some(left), Ok(right)) = (&sonic_legacy, &serde)
         && left != right
     {
         app.mismatches += 1;
@@ -301,13 +317,13 @@ fn benchmark_message(bytes: &[u8], state: &Arc<Mutex<AppState>>) {
     }
 }
 
-fn timed_sonic(bytes: &[u8]) -> (sonic_rs::Result<Value>, u64) {
+fn timed_sonic(bytes: &[u8]) -> (sonic_rs::Result<SonicValue>, u64) {
     let started = Instant::now();
     let result = sonic_rs::from_slice(bytes);
     (result, nanos(started.elapsed()))
 }
 
-fn timed_serde(bytes: &[u8]) -> (serde_json::Result<Value>, u64) {
+fn timed_serde(bytes: &[u8]) -> (serde_json::Result<LegacyValue>, u64) {
     let started = Instant::now();
     let result = serde_json::from_slice(bytes);
     (result, nanos(started.elapsed()))
@@ -317,7 +333,7 @@ fn nanos(duration: Duration) -> u64 {
     duration.as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
-fn classify(value: &Value) -> Option<Feed> {
+fn classify(value: &LegacyValue) -> Option<Feed> {
     let event = value.get("data")?.get("e")?.as_str()?;
     match event {
         "aggTrade" => Some(Feed::AggTrade),
@@ -326,9 +342,9 @@ fn classify(value: &Value) -> Option<Feed> {
     }
 }
 
-fn update_market_view(app: &mut AppState, feed: Feed, value: &Value) {
+fn update_market_view(app: &mut AppState, feed: Feed, value: &LegacyValue) {
     let data = &value["data"];
-    if let Some(event_ms) = data.get("E").and_then(Value::as_u64) {
+    if let Some(event_ms) = data.get("E").and_then(LegacyValue::as_u64) {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -360,7 +376,7 @@ fn update_market_view(app: &mut AppState, feed: Feed, value: &Value) {
     }
 }
 
-fn text_field(value: &Value, key: &str) -> String {
+fn text_field(value: &LegacyValue, key: &str) -> String {
     value
         .get(key)
         .map(|v| {
@@ -382,6 +398,7 @@ struct AppSnapshot {
     serde: [SampleView; 2],
     latency: [SampleView; 2],
     parser_errors: [u64; 2],
+    conversion_errors: u64,
     mismatches: u64,
     messages: u64,
     latest_trade: String,
@@ -400,6 +417,7 @@ fn snapshot(state: &Arc<Mutex<AppState>>) -> AppSnapshot {
             app.event_latency_ms[1].snapshot(),
         ],
         parser_errors: app.parser_errors,
+        conversion_errors: app.conversion_errors,
         mismatches: app.mismatches,
         messages: app.messages,
         latest_trade: app.latest_trade.clone(),
@@ -408,54 +426,130 @@ fn snapshot(state: &Arc<Mutex<AppState>>) -> AppSnapshot {
 }
 
 fn draw(frame: &mut ratatui::Frame<'_>, symbol: &str, url: &str, app: &AppSnapshot) {
+    let canvas = frame.area();
+    frame.render_widget(
+        Block::default().style(Style::default().bg(Color::Rgb(6, 10, 18))),
+        canvas,
+    );
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
+            Constraint::Length(5),
+            Constraint::Length(9),
             Constraint::Length(9),
             Constraint::Length(6),
             Constraint::Min(5),
         ])
-        .split(frame.area());
+        .split(canvas);
 
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
-            format!(" {symbol} "),
+            " ◈ SONIC LIVE ",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(Color::Black)
+                .bg(Color::LightCyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(
-            "{}  uptime {:02}:{:02}  messages {} ({:.1}/s)  ",
-            app.status,
-            app.uptime.as_secs() / 60,
-            app.uptime.as_secs() % 60,
-            app.messages,
-            app.messages as f64 / app.uptime.as_secs_f64().max(0.001),
-        )),
-        Span::styled("q/Esc quit", Style::default().fg(Color::Yellow)),
+        Span::styled(
+            format!("  {symbol}  "),
+            Style::default()
+                .fg(Color::LightCyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(
+                "{}  •  {:02}:{:02} uptime  •  {:.1} msg/s  ",
+                app.status,
+                app.uptime.as_secs() / 60,
+                app.uptime.as_secs() % 60,
+                app.messages as f64 / app.uptime.as_secs_f64().max(0.001),
+            ),
+            Style::default().fg(status_color(&app.status)),
+        ),
+        Span::styled(" q/Esc quit ", Style::default().fg(Color::DarkGray)),
     ]))
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title("Binance WS parser benchmark"),
-    );
+    .block(dashboard_block("BINANCE WEBSOCKET PARSER BENCHMARK"));
     frame.render_widget(header, areas[0]);
+
+    let kpis = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 4); 4])
+        .split(areas[1]);
+    let agg_gain = speedup(
+        &app.sonic[Feed::AggTrade.index()],
+        &app.serde[Feed::AggTrade.index()],
+    );
+    let kline_gain = speedup(
+        &app.sonic[Feed::Kline.index()],
+        &app.serde[Feed::Kline.index()],
+    );
+    let issues = app.parser_errors.iter().sum::<u64>() + app.conversion_errors + app.mismatches;
+    let integrity = if app.messages == 0 {
+        1.0
+    } else {
+        1.0 - (issues as f64 / app.messages as f64).clamp(0.0, 1.0)
+    };
+    render_kpi(
+        frame,
+        kpis[0],
+        "MESSAGES",
+        app.messages.to_string(),
+        format!(
+            "{:.1} per second",
+            app.messages as f64 / app.uptime.as_secs_f64().max(0.001)
+        ),
+        Color::LightCyan,
+    );
+    render_kpi(
+        frame,
+        kpis[1],
+        "AGGTRADE GAIN",
+        format_gain(agg_gain),
+        "Serde p50 / Sonic p50".into(),
+        gain_color(agg_gain),
+    );
+    render_kpi(
+        frame,
+        kpis[2],
+        "KLINE GAIN",
+        format_gain(kline_gain),
+        "Serde p50 / Sonic p50".into(),
+        gain_color(kline_gain),
+    );
+    let integrity_gauge = Gauge::default()
+        .block(dashboard_block("INTEGRITY"))
+        .gauge_style(
+            Style::default()
+                .fg(if issues == 0 {
+                    Color::LightGreen
+                } else {
+                    Color::Yellow
+                })
+                .bg(Color::Rgb(18, 27, 39))
+                .add_modifier(Modifier::BOLD),
+        )
+        .ratio(integrity)
+        .label(format!("{:.2}% clean", integrity * 100.0));
+    frame.render_widget(integrity_gauge, kpis[3]);
 
     let mut rows = Vec::new();
     for feed in Feed::ALL {
         let i = feed.index();
+        let gain = speedup(&app.sonic[i], &app.serde[i]);
         rows.push(metric_row(
             feed.label(),
             "sonic-rs",
             &app.sonic[i],
-            Color::Green,
+            Color::LightGreen,
+            format_gain(gain),
         ));
         rows.push(metric_row(
             feed.label(),
             "serde_json",
             &app.serde[i],
-            Color::Blue,
+            Color::LightBlue,
+            "baseline".into(),
         ));
     }
     let parser_table = Table::new(
@@ -469,25 +563,60 @@ fn draw(frame: &mut ratatui::Frame<'_>, symbol: &str, url: &str, app: &AppSnapsh
             Constraint::Length(11),
             Constraint::Length(11),
             Constraint::Length(11),
+            Constraint::Length(10),
         ],
     )
     .header(
         Row::new([
-            "feed", "parser", "count", "last", "mean", "p50", "p95", "p99",
+            "feed", "parser", "count", "last", "mean", "p50", "p95", "p99", "gain",
         ])
-        .style(Style::default().add_modifier(Modifier::BOLD)),
+        .style(
+            Style::default()
+                .fg(Color::LightCyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1),
     )
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title("JSON parse duration (rolling 4096 samples)"),
+    .block(dashboard_block("PARSER LATENCY · rolling 4096 samples"));
+    frame.render_widget(parser_table, areas[2]);
+
+    let trends = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 4); 4])
+        .split(areas[3]);
+    render_trend(
+        frame,
+        trends[0],
+        "aggTrade · Sonic",
+        &app.sonic[Feed::AggTrade.index()].trend,
+        Color::LightGreen,
     );
-    frame.render_widget(parser_table, areas[1]);
+    render_trend(
+        frame,
+        trends[1],
+        "aggTrade · Serde",
+        &app.serde[Feed::AggTrade.index()].trend,
+        Color::LightBlue,
+    );
+    render_trend(
+        frame,
+        trends[2],
+        "kline · Sonic",
+        &app.sonic[Feed::Kline.index()].trend,
+        Color::LightGreen,
+    );
+    render_trend(
+        frame,
+        trends[3],
+        "kline · Serde",
+        &app.serde[Feed::Kline.index()].trend,
+        Color::LightBlue,
+    );
 
     let latency_rows = Feed::ALL.map(|feed| {
         let view = &app.latency[feed.index()];
         Row::new([
-            Cell::from(feed.label()),
+            Cell::from(feed.label()).style(Style::default().fg(Color::LightMagenta)),
             Cell::from(view.count.to_string()),
             Cell::from(format!("{} ms", view.last)),
             Cell::from(format!("{} ms", view.p50)),
@@ -507,44 +636,136 @@ fn draw(frame: &mut ratatui::Frame<'_>, symbol: &str, url: &str, app: &AppSnapsh
         ],
     )
     .header(
-        Row::new(["feed", "count", "last", "p50", "p95", "p99"])
-            .style(Style::default().add_modifier(Modifier::BOLD)),
+        Row::new(["feed", "count", "last", "p50", "p95", "p99"]).style(
+            Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD),
+        ),
     )
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title("Binance event time → local receive time (clock-skew sensitive)"),
-    );
-    frame.render_widget(latency_table, areas[2]);
+    .block(dashboard_block(
+        "WIRE LATENCY · exchange event → local receive · clock-skew sensitive",
+    ));
+    frame.render_widget(latency_table, areas[4]);
 
     let details = Paragraph::new(vec![
-        Line::from(format!("trade  {}", app.latest_trade)),
-        Line::from(format!("kline  {}", app.latest_kline)),
-        Line::from(format!(
-            "errors sonic={} serde={}  value mismatches={}  parser order alternates per message",
-            app.parser_errors[0], app.parser_errors[1], app.mismatches
-        )),
-        Line::from(format!("source  {url}")),
+        Line::from(vec![
+            Span::styled("TRADE  ", Style::default().fg(Color::LightGreen)),
+            Span::raw(&app.latest_trade),
+        ]),
+        Line::from(vec![
+            Span::styled("KLINE  ", Style::default().fg(Color::LightBlue)),
+            Span::raw(&app.latest_kline),
+        ]),
+        Line::from(vec![
+            Span::styled("VALID  ", Style::default().fg(Color::Yellow)),
+            Span::raw(format!(
+                "parse errors sonic={} serde={}  conversions={}  mismatches={}  •  parser order alternates",
+                app.parser_errors[0],
+                app.parser_errors[1],
+                app.conversion_errors,
+                app.mismatches
+            )),
+        ]),
+        Line::from(vec![
+            Span::styled("SOURCE ", Style::default().fg(Color::DarkGray)),
+            Span::raw(url),
+        ]),
     ])
     .wrap(Wrap { trim: true })
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title("Live data / validity"),
-    );
-    frame.render_widget(details, areas[3]);
+    .block(dashboard_block("LIVE MARKET / VALIDATION"));
+    frame.render_widget(details, areas[5]);
 }
 
-fn metric_row<'a>(feed: &'a str, parser: &'a str, view: &SampleView, color: Color) -> Row<'a> {
+fn dashboard_block(title: &str) -> Block<'_> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Rgb(35, 78, 98)))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::default()
+                .fg(Color::Gray)
+                .add_modifier(Modifier::BOLD),
+        ))
+}
+
+fn render_kpi(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    title: &str,
+    value: String,
+    note: String,
+    color: Color,
+) {
+    let card = Paragraph::new(vec![
+        Line::from(Span::styled(
+            value,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(note, Style::default().fg(Color::DarkGray))),
+    ])
+    .alignment(Alignment::Center)
+    .block(dashboard_block(title));
+    frame.render_widget(card, area);
+}
+
+fn render_trend(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    title: &str,
+    data: &[u64],
+    color: Color,
+) {
+    let sparkline = Sparkline::default()
+        .block(dashboard_block(title))
+        .data(data)
+        .style(Style::default().fg(color));
+    frame.render_widget(sparkline, area);
+}
+
+fn speedup(sonic: &SampleView, serde: &SampleView) -> Option<f64> {
+    (sonic.p50 > 0 && serde.p50 > 0).then(|| serde.p50 as f64 / sonic.p50 as f64)
+}
+
+fn format_gain(gain: Option<f64>) -> String {
+    gain.map_or_else(|| "warming".into(), |value| format!("{value:.2}x"))
+}
+
+fn gain_color(gain: Option<f64>) -> Color {
+    match gain {
+        Some(value) if value >= 1.0 => Color::LightGreen,
+        Some(_) => Color::LightRed,
+        None => Color::Yellow,
+    }
+}
+
+fn status_color(status: &str) -> Color {
+    if status == "connected" {
+        Color::LightGreen
+    } else if status.contains("error") {
+        Color::LightRed
+    } else {
+        Color::Yellow
+    }
+}
+
+fn metric_row(
+    feed: &str,
+    parser: &str,
+    view: &SampleView,
+    color: Color,
+    gain: String,
+) -> Row<'static> {
     Row::new([
-        Cell::from(feed),
-        Cell::from(parser).style(Style::default().fg(color)),
+        Cell::from(feed.to_owned()),
+        Cell::from(parser.to_owned()).style(Style::default().fg(color)),
         Cell::from(view.count.to_string()),
         Cell::from(format_ns(view.last)),
         Cell::from(format_ns(view.average)),
         Cell::from(format_ns(view.p50)),
         Cell::from(format_ns(view.p95)),
         Cell::from(format_ns(view.p99)),
+        Cell::from(gain).style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
     ])
 }
 
@@ -570,7 +791,7 @@ mod tests {
             &state,
         );
 
-        let app = state.lock().unwrap();
+        let app = state.lock().unwrap_or_else(|error| error.into_inner());
         assert_eq!(app.sonic[Feed::AggTrade.index()].count, 1);
         assert_eq!(app.serde[Feed::AggTrade.index()].count, 1);
         assert_eq!(app.mismatches, 0);
@@ -586,7 +807,7 @@ mod tests {
             &state,
         );
 
-        let app = state.lock().unwrap();
+        let app = state.lock().unwrap_or_else(|error| error.into_inner());
         assert_eq!(app.sonic[Feed::Kline.index()].count, 1);
         assert_eq!(app.serde[Feed::Kline.index()].count, 1);
         assert_eq!(app.mismatches, 0);
