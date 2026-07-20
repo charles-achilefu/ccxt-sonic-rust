@@ -81,8 +81,9 @@ For WebSocket examples and advanced usage (polymorphism), see the [`examples/`](
 
 ## 🏗️ Architecture
 
-See [JSON ingress and compatibility boundaries](docs/json-ingress.md) for the
-Sonic-native REST/WebSocket dataflow and the explicit Serde egress rules.
+See [Sonic-native JSON ingress and project integration](docs/json-ingress.md)
+for dependency setup, native REST/WebSocket examples, migration guidance, the
+Binance raw-receiver compatibility edge, and explicit Serde egress rules.
 
 The project is structured as a workspace:
 
