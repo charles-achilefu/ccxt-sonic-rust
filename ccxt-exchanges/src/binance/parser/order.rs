@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use super::{parse_decimal, value_to_hashmap};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -9,7 +10,7 @@ use ccxt_core::{
         TimeInForce,
     },
 };
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse order data from Binance order response.
 pub fn parse_order(data: &Value, market: Option<&Market>) -> Result<Order> {
@@ -119,7 +120,7 @@ pub fn parse_order(data: &Value, market: Option<&Market>) -> Result<Order> {
         callback_rate: parse_decimal(data, "callbackRate"),
         working_type: data["workingType"].as_str().map(ToString::to_string),
         fees: Some(Vec::new()),
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -200,7 +201,7 @@ pub fn parse_oco_order(data: &Value) -> Result<OcoOrder> {
     };
 
     Ok(OcoOrder {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         order_list_id,
         list_client_order_id,
         symbol,

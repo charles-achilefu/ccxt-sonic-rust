@@ -20,11 +20,7 @@ fn bench_ingress(c: &mut Criterion) {
     }
 
     let total_bytes = messages.iter().map(|payload| payload.len()).sum::<usize>();
-    let backend = if cfg!(feature = "sonic-ingress") {
-        "sonic-ingress"
-    } else {
-        "serde-ingress"
-    };
+    let backend = "sonic-native-ingress";
     eprintln!(
         "backend={backend}, messages={}, bytes={total_bytes}",
         messages.len()

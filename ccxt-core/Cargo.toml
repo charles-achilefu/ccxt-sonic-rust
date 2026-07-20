@@ -24,7 +24,7 @@ tokio-tungstenite = { workspace = true, default-features = false, optional = tru
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-sonic-rs = { workspace = true, optional = true }
+sonic-rs = { workspace = true }
 
 # Error handling
 thiserror = { workspace = true }
@@ -84,10 +84,10 @@ proptest = { workspace = true }
 criterion = { workspace = true }
 
 [features]
-default = ["rustls-tls", "websocket", "sonic-ingress"]
+default = ["rustls-tls", "websocket"]
 
-# Inbound WebSocket JSON parser (mutually exclusive)
-sonic-ingress = ["dep:sonic-rs"]
+# Deprecated compatibility feature names. Ingress is always Sonic-native.
+sonic-ingress = []
 serde-ingress = []
 
 # TLS implementations (mutually exclusive, choose one)

@@ -9,7 +9,7 @@
 use ccxt_core::ExchangeConfig;
 use ccxt_exchanges::okx::Okx;
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-use serde_json::json;
+use sonic_rs::json;
 use tokio::runtime::Runtime;
 
 // ==================== API Call Performance Benchmarks ====================

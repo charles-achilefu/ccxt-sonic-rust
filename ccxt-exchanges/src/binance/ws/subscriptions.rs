@@ -1,6 +1,6 @@
 //! Subscription management for Binance WebSocket streams
 
-use serde_json::Value;
+use ccxt_core::json::JsonValue as IngressJsonValue;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -70,7 +70,7 @@ pub struct Subscription {
     /// Timestamp when the subscription was created
     pub subscribed_at: Instant,
     /// Senders for forwarding WebSocket messages to consumers (supports multiple subscribers)
-    senders: Arc<std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<Value>>>>,
+    senders: Arc<std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<IngressJsonValue>>>>,
     /// Reference count for this subscription (how many handles are active)
     ref_count: Arc<AtomicUsize>,
 }
@@ -81,7 +81,7 @@ impl Subscription {
         stream: String,
         symbol: String,
         sub_type: SubscriptionType,
-        sender: tokio::sync::mpsc::Sender<Value>,
+        sender: tokio::sync::mpsc::Sender<IngressJsonValue>,
     ) -> Self {
         Self {
             stream,
@@ -94,7 +94,7 @@ impl Subscription {
     }
 
     /// Adds a new sender to this subscription for multi-subscriber support.
-    pub fn add_sender(&self, sender: tokio::sync::mpsc::Sender<Value>) {
+    pub fn add_sender(&self, sender: tokio::sync::mpsc::Sender<IngressJsonValue>) {
         if let Ok(mut senders) = self.senders.lock() {
             senders.push(sender);
         }
@@ -103,7 +103,7 @@ impl Subscription {
     /// Sends a message to all subscribers, removing closed senders.
     ///
     /// Returns `true` if at least one sender successfully received the message.
-    pub fn send(&self, message: Value) -> bool {
+    pub fn send(&self, message: IngressJsonValue) -> bool {
         if let Ok(mut senders) = self.senders.lock() {
             let mut any_sent = false;
             senders.retain(|sender| {
@@ -176,7 +176,7 @@ impl SubscriptionManager {
         stream: String,
         symbol: String,
         sub_type: SubscriptionType,
-        sender: tokio::sync::mpsc::Sender<Value>,
+        sender: tokio::sync::mpsc::Sender<IngressJsonValue>,
     ) -> ccxt_core::error::Result<bool> {
         let mut subs = self.subscriptions.write().await;
 
@@ -293,7 +293,7 @@ impl SubscriptionManager {
     }
 
     /// Sends a message to subscribers of a specific stream
-    pub async fn send_to_stream(&self, stream: &str, message: Value) -> bool {
+    pub async fn send_to_stream(&self, stream: &str, message: IngressJsonValue) -> bool {
         let subs = self.subscriptions.read().await;
         if let Some(subscription) = subs.get(stream) {
             if subscription.send(message) {
@@ -309,7 +309,7 @@ impl SubscriptionManager {
     }
 
     /// Sends a message to all subscribers of a symbol
-    pub async fn send_to_symbol(&self, symbol: &str, message: &Value) -> usize {
+    pub async fn send_to_symbol(&self, symbol: &str, message: &IngressJsonValue) -> usize {
         let index = self.symbol_index.read().await;
         let subs = self.subscriptions.read().await;
 

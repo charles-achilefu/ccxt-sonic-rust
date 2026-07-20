@@ -5,7 +5,11 @@
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
-    parser_utils::{parse_decimal, parse_timestamp, value_to_hashmap},
+    json::{self, JsonValue as Value},
+    parser_utils::{
+        native_value_to_hashmap, parse_decimal_native as parse_decimal,
+        parse_timestamp_native as parse_timestamp,
+    },
     types::{
         Balance, BalanceEntry, Market, MarketLimits, MarketPrecision, MarketType, MinMax, OHLCV,
         Order, OrderBook, OrderBookEntry, OrderSide, OrderStatus, OrderType, Ticker, Trade,
@@ -14,7 +18,7 @@ use ccxt_core::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, FromStr};
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 
 // Re-export for backward compatibility
@@ -144,7 +148,7 @@ pub fn parse_market(data: &Value) -> Result<Market> {
         percentage: Some(true),
         tier_based: Some(false),
         fee_side: Some("quote".to_string()),
-        info: value_to_hashmap(data),
+        info: native_value_to_hashmap(data)?,
     })
 }
 
@@ -228,7 +232,7 @@ pub fn parse_ticker(data: &Value, market: Option<&Market>) -> Result<Ticker> {
         open_interest: None,
         index_price: None,
         mark_price: None,
-        info: value_to_hashmap(data),
+        info: native_value_to_hashmap(data)?,
     })
 }
 
@@ -270,7 +274,7 @@ pub fn parse_orderbook(data: &Value, symbol: String) -> Result<OrderBook> {
         is_synced: false,
         needs_resync: false,
         last_resync_time: 0,
-        info: value_to_hashmap(data),
+        info: native_value_to_hashmap(data)?,
     })
 }
 
@@ -369,7 +373,7 @@ pub fn parse_trade(data: &Value, market: Option<&Market>) -> Result<Trade> {
         amount: Amount::new(amount.unwrap_or(Decimal::ZERO)),
         cost: cost.map(Cost::new),
         fee: None,
-        info: value_to_hashmap(data),
+        info: native_value_to_hashmap(data)?,
     })
 }
 
@@ -571,7 +575,7 @@ pub fn parse_order(data: &Value, market: Option<&Market>) -> Result<Order> {
         callback_rate: None,
         working_type: None,
         fees: Some(Vec::new()),
-        info: value_to_hashmap(data),
+        info: native_value_to_hashmap(data)?,
     })
 }
 
@@ -604,7 +608,7 @@ pub fn parse_balance(data: &Value) -> Result<Balance> {
 
     Ok(Balance {
         balances,
-        info: value_to_hashmap(data),
+        info: native_value_to_hashmap(data)?,
     })
 }
 
@@ -712,7 +716,7 @@ pub fn parse_position(data: &Value, symbol: &str) -> Result<ccxt_core::types::Po
     };
 
     Ok(ccxt_core::types::Position {
-        info: data.clone(),
+        info: json::to_legacy(data)?,
         id: data["posId"]
             .as_str()
             .or_else(|| data["trackingNo"].as_str())
@@ -755,7 +759,7 @@ pub fn parse_funding_rate(data: &Value, symbol: &str) -> Result<ccxt_core::types
     let funding_datetime = funding_time.and_then(timestamp_to_datetime);
 
     Ok(ccxt_core::types::FundingRate {
-        info: data.clone(),
+        info: json::to_legacy(data)?,
         symbol: symbol.to_string(),
         mark_price: parse_f64_field(data, "markPrice"),
         index_price: parse_f64_field(data, "indexPrice"),
@@ -783,7 +787,7 @@ pub fn parse_funding_rate_history(
     let datetime = timestamp.and_then(timestamp_to_datetime);
 
     Ok(ccxt_core::types::FundingRateHistory {
-        info: data.clone(),
+        info: json::to_legacy(data)?,
         symbol: symbol.to_string(),
         funding_rate,
         timestamp,
@@ -814,7 +818,7 @@ mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
     use rust_decimal_macros::dec;
-    use serde_json::json;
+    use sonic_rs::json;
 
     #[test]
     fn test_parse_market() {

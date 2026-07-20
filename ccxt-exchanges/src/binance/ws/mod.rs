@@ -73,10 +73,11 @@ pub use types::{
 
 use crate::binance::{Binance, parser};
 use ccxt_core::error::{Error, Result};
+use ccxt_core::json::{JsonValue as IngressJsonValue, LegacyJsonValue};
 use ccxt_core::types::{
     Balance, BidAsk, MarkPrice, MarketType, OHLCV, Order, OrderBook, Position, Ticker, Trade,
 };
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -433,7 +434,7 @@ impl BinanceWs {
     pub async fn subscribe_ticker(
         &self,
         symbol: &str,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = format!("{}@ticker", normalized);
         let capacity = self.channel_capacity_for(&SubscriptionType::Ticker);
@@ -452,13 +453,15 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to the 24-hour ticker stream for all symbols.
     ///
     /// Returns a receiver that will receive ticker updates as JSON values.
-    pub async fn subscribe_all_tickers(&self) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    pub async fn subscribe_all_tickers(
+        &self,
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let stream = "!ticker@arr".to_string();
         let capacity = self.channel_capacity_for(&SubscriptionType::Ticker);
         let (tx, rx) = tokio::sync::mpsc::channel(capacity);
@@ -476,7 +479,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to real-time trade executions for a symbol.
@@ -485,7 +488,7 @@ impl BinanceWs {
     pub async fn subscribe_trades(
         &self,
         symbol: &str,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = format!("{}@trade", normalized);
         let capacity = self.channel_capacity_for(&SubscriptionType::Trades);
@@ -504,7 +507,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to the aggregated trade stream for a symbol.
@@ -513,7 +516,7 @@ impl BinanceWs {
     pub async fn subscribe_agg_trades(
         &self,
         symbol: &str,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = format!("{}@aggTrade", normalized);
         let capacity = self.channel_capacity_for(&SubscriptionType::Trades);
@@ -532,7 +535,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to the order book depth stream.
@@ -557,7 +560,7 @@ impl BinanceWs {
         symbol: &str,
         levels: DepthLevel,
         update_speed: UpdateSpeed,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = match update_speed {
             UpdateSpeed::Ms100 => format!("{}@depth{}@100ms", normalized, levels.as_u32()),
@@ -579,7 +582,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to the diff order book stream.
@@ -593,7 +596,7 @@ impl BinanceWs {
         &self,
         symbol: &str,
         update_speed: Option<UpdateSpeed>,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = match update_speed {
             Some(UpdateSpeed::Ms100) => format!("{}@depth@100ms", normalized),
@@ -615,7 +618,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to Kline (candlestick) data for a symbol.
@@ -625,7 +628,7 @@ impl BinanceWs {
         &self,
         symbol: &str,
         interval: &str,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = format!("{}@kline_{}", normalized, interval);
         let sub_type = SubscriptionType::Kline(interval.to_string());
@@ -640,7 +643,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to the mini ticker stream for a symbol.
@@ -649,7 +652,7 @@ impl BinanceWs {
     pub async fn subscribe_mini_ticker(
         &self,
         symbol: &str,
-    ) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let normalized = normalize_symbol(symbol);
         let stream = format!("{}@miniTicker", normalized);
         let capacity = self.channel_capacity_for(&SubscriptionType::Ticker);
@@ -668,13 +671,15 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Subscribes to the mini ticker stream for all symbols.
     ///
     /// Returns a receiver that will receive mini ticker updates as JSON values.
-    pub async fn subscribe_all_mini_tickers(&self) -> Result<tokio::sync::mpsc::Receiver<Value>> {
+    pub async fn subscribe_all_mini_tickers(
+        &self,
+    ) -> Result<tokio::sync::mpsc::Receiver<LegacyJsonValue>> {
         let stream = "!miniTicker@arr".to_string();
         let capacity = self.channel_capacity_for(&SubscriptionType::Ticker);
         let (tx, rx) = tokio::sync::mpsc::channel(capacity);
@@ -692,7 +697,7 @@ impl BinanceWs {
         if is_new {
             self.message_router.subscribe(vec![stream]).await?;
         }
-        Ok(rx)
+        Ok(Self::into_legacy_receiver(rx, capacity))
     }
 
     /// Cancels an existing subscription.
@@ -713,8 +718,26 @@ impl BinanceWs {
     }
 
     /// Receives the next available message
-    pub fn receive(&self) -> Option<Value> {
+    pub fn receive(&self) -> Option<LegacyJsonValue> {
         None
+    }
+
+    fn into_legacy_receiver(
+        mut ingress_rx: tokio::sync::mpsc::Receiver<IngressJsonValue>,
+        capacity: usize,
+    ) -> tokio::sync::mpsc::Receiver<LegacyJsonValue> {
+        let (legacy_tx, legacy_rx) = tokio::sync::mpsc::channel(capacity);
+        tokio::spawn(async move {
+            while let Some(message) = ingress_rx.recv().await {
+                let Ok(message) = ccxt_core::json::to_legacy(&message) else {
+                    continue;
+                };
+                if legacy_tx.send(message).await.is_err() {
+                    break;
+                }
+            }
+        });
+        legacy_rx
     }
 
     /// Indicates whether the WebSocket connection is active
@@ -1134,7 +1157,7 @@ impl BinanceWs {
     async fn handle_orderbook_delta(
         &self,
         symbol: &str,
-        delta_message: &Value,
+        delta_message: &IngressJsonValue,
         is_futures: bool,
     ) -> Result<()> {
         handlers::handle_orderbook_delta(symbol, delta_message, is_futures, &self.orderbooks).await
@@ -1194,7 +1217,7 @@ impl BinanceWs {
                     continue;
                 }
 
-                if let Some(event_type) = message.get("e").and_then(serde_json::Value::as_str) {
+                if let Some(event_type) = message.get("e").and_then(|value| value.as_str()) {
                     if event_type == "depthUpdate" {
                         match self
                             .handle_orderbook_delta(symbol, &message, is_futures)
@@ -1371,10 +1394,9 @@ impl BinanceWs {
                     continue;
                 }
 
-                if let Some(event_type) = message.get("e").and_then(serde_json::Value::as_str) {
+                if let Some(event_type) = message.get("e").and_then(|value| value.as_str()) {
                     if event_type == "depthUpdate" {
-                        if let Some(msg_symbol) =
-                            message.get("s").and_then(serde_json::Value::as_str)
+                        if let Some(msg_symbol) = message.get("s").and_then(|value| value.as_str())
                         {
                             if let Err(e) = self
                                 .handle_orderbook_delta(msg_symbol, &message, is_futures)
@@ -1568,7 +1590,11 @@ impl BinanceWs {
     }
 
     /// Handles balance update messages (internal helper)
-    async fn handle_balance_message(&self, message: &Value, account_type: &str) -> Result<()> {
+    async fn handle_balance_message(
+        &self,
+        message: &IngressJsonValue,
+        account_type: &str,
+    ) -> Result<()> {
         user_data::handle_balance_message(message, account_type, &self.balances).await
     }
 
@@ -1633,10 +1659,10 @@ impl BinanceWs {
 
         loop {
             if let Some(message) = rx.recv().await {
-                if let Value::Object(data) = message {
-                    if let Some(event_type) = data.get("e").and_then(serde_json::Value::as_str) {
+                if let Some(data) = message.as_object() {
+                    if let Some(event_type) = data.get(&"e").and_then(|value| value.as_str()) {
                         if event_type == "executionReport" {
-                            let order = user_data::parse_ws_order(&data);
+                            let order = user_data::parse_ws_order(&message)?;
 
                             let mut orders = self.orders.write().await;
                             let symbol_orders = orders
@@ -1645,13 +1671,10 @@ impl BinanceWs {
                             symbol_orders.insert(order.id.clone(), order.clone());
                             drop(orders);
 
-                            if let Some(exec_type) =
-                                data.get("x").and_then(serde_json::Value::as_str)
+                            if let Some(exec_type) = data.get(&"x").and_then(|value| value.as_str())
                             {
                                 if exec_type == "TRADE" {
-                                    if let Ok(trade) =
-                                        BinanceWs::parse_ws_trade(&Value::Object(data.clone()))
-                                    {
+                                    if let Ok(trade) = BinanceWs::parse_ws_trade(&message) {
                                         let mut trades = self.my_trades.write().await;
                                         let symbol_trades = trades
                                             .entry(trade.symbol.clone())
@@ -1829,7 +1852,7 @@ impl BinanceWs {
     }
 
     /// Parses a WebSocket trade message
-    fn parse_ws_trade(data: &Value) -> Result<Trade> {
+    fn parse_ws_trade(data: &IngressJsonValue) -> Result<Trade> {
         user_data::parse_ws_trade(data)
     }
 
@@ -1872,7 +1895,7 @@ impl BinanceWs {
     }
 
     /// Parses a WebSocket position payload
-    fn parse_ws_position(data: &Value) -> Result<Position> {
+    fn parse_ws_position(data: &IngressJsonValue) -> Result<Position> {
         user_data::parse_ws_position(data)
     }
 

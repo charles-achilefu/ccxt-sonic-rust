@@ -7,7 +7,6 @@ use base64::Engine;
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
-use serde_json::json;
 
 /// For any set of configuration values (api_key, secret, passphrase), when passed
 /// to the OkxBuilder methods and then built, the resulting Okx instance SHALL
@@ -862,12 +861,12 @@ mod orderbook_sorting_invariant {
         /// Test that OKX bids are sorted in descending order by price after parsing
         #[test]
         fn prop_okx_bids_sorted_descending(entries in orderbook_side_strategy()) {
-            let bids_json: Vec<serde_json::Value> = entries
+            let bids_json: Vec<sonic_rs::Value> = entries
                 .iter()
-                .map(|(price, amount)| json!([price, amount, "0", "1"]))
+                .map(|(price, amount)| sonic_rs::json!([price, amount, "0", "1"]))
                 .collect();
 
-            let data = json!({
+            let data = sonic_rs::json!({
                 "bids": bids_json,
                 "asks": [],
                 "ts": "1700000000000"
@@ -890,12 +889,12 @@ mod orderbook_sorting_invariant {
         /// Test that OKX asks are sorted in ascending order by price after parsing
         #[test]
         fn prop_okx_asks_sorted_ascending(entries in orderbook_side_strategy()) {
-            let asks_json: Vec<serde_json::Value> = entries
+            let asks_json: Vec<sonic_rs::Value> = entries
                 .iter()
-                .map(|(price, amount)| json!([price, amount, "0", "1"]))
+                .map(|(price, amount)| sonic_rs::json!([price, amount, "0", "1"]))
                 .collect();
 
-            let data = json!({
+            let data = sonic_rs::json!({
                 "bids": [],
                 "asks": asks_json,
                 "ts": "1700000000000"
@@ -918,12 +917,12 @@ mod orderbook_sorting_invariant {
         /// Test that Bybit bids are sorted in descending order by price after parsing
         #[test]
         fn prop_bybit_bids_sorted_descending(entries in orderbook_side_strategy()) {
-            let bids_json: Vec<serde_json::Value> = entries
+            let bids_json: Vec<sonic_rs::Value> = entries
                 .iter()
-                .map(|(price, amount)| json!([price, amount]))
+                .map(|(price, amount)| sonic_rs::json!([price, amount]))
                 .collect();
 
-            let data = json!({
+            let data = sonic_rs::json!({
                 "b": bids_json,
                 "a": [],
                 "ts": "1700000000000"
@@ -946,12 +945,12 @@ mod orderbook_sorting_invariant {
         /// Test that Bybit asks are sorted in ascending order by price after parsing
         #[test]
         fn prop_bybit_asks_sorted_ascending(entries in orderbook_side_strategy()) {
-            let asks_json: Vec<serde_json::Value> = entries
+            let asks_json: Vec<sonic_rs::Value> = entries
                 .iter()
-                .map(|(price, amount)| json!([price, amount]))
+                .map(|(price, amount)| sonic_rs::json!([price, amount]))
                 .collect();
 
-            let data = json!({
+            let data = sonic_rs::json!({
                 "b": [],
                 "a": asks_json,
                 "ts": "1700000000000"
@@ -974,12 +973,12 @@ mod orderbook_sorting_invariant {
         /// Test that all OKX entries are preserved (no data loss)
         #[test]
         fn prop_okx_all_entries_preserved(entries in orderbook_side_strategy()) {
-            let bids_json: Vec<serde_json::Value> = entries
+            let bids_json: Vec<sonic_rs::Value> = entries
                 .iter()
-                .map(|(price, amount)| json!([price, amount, "0", "1"]))
+                .map(|(price, amount)| sonic_rs::json!([price, amount, "0", "1"]))
                 .collect();
 
-            let data = json!({
+            let data = sonic_rs::json!({
                 "bids": bids_json,
                 "asks": [],
                 "ts": "1700000000000"
@@ -998,12 +997,12 @@ mod orderbook_sorting_invariant {
         /// Test that all Bybit entries are preserved (no data loss)
         #[test]
         fn prop_bybit_all_entries_preserved(entries in orderbook_side_strategy()) {
-            let bids_json: Vec<serde_json::Value> = entries
+            let bids_json: Vec<sonic_rs::Value> = entries
                 .iter()
-                .map(|(price, amount)| json!([price, amount]))
+                .map(|(price, amount)| sonic_rs::json!([price, amount]))
                 .collect();
 
-            let data = json!({
+            let data = sonic_rs::json!({
                 "b": bids_json,
                 "a": [],
                 "ts": "1700000000000"
@@ -1088,7 +1087,7 @@ mod error_response_parsing {
             code in okx_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "code": code,
                 "msg": msg
             });
@@ -1106,7 +1105,7 @@ mod error_response_parsing {
             code in bybit_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "retCode": code,
                 "retMsg": msg
             });
@@ -1124,7 +1123,7 @@ mod error_response_parsing {
             code in okx_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "code": code,
                 "msg": msg
             });
@@ -1139,7 +1138,7 @@ mod error_response_parsing {
             code in bybit_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "retCode": code,
                 "retMsg": msg
             });
@@ -1154,7 +1153,7 @@ mod error_response_parsing {
             code in okx_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "code": code,
                 "msg": msg
             });
@@ -1169,7 +1168,7 @@ mod error_response_parsing {
             code in bybit_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "retCode": code,
                 "retMsg": msg
             });
@@ -1184,7 +1183,7 @@ mod error_response_parsing {
             code in okx_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "code": code,
                 "msg": msg
             });
@@ -1201,7 +1200,7 @@ mod error_response_parsing {
             code in bybit_error_code_strategy(),
             msg in error_message_strategy()
         ) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "retCode": code,
                 "retMsg": msg
             });
@@ -1215,7 +1214,7 @@ mod error_response_parsing {
         /// Test that OKX missing fields are handled gracefully
         #[test]
         fn prop_okx_missing_code_handled(msg in error_message_strategy()) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "msg": msg
             });
 
@@ -1231,7 +1230,7 @@ mod error_response_parsing {
         /// Test that Bybit missing fields are handled gracefully
         #[test]
         fn prop_bybit_missing_code_handled(msg in error_message_strategy()) {
-            let response = json!({
+            let response = sonic_rs::json!({
                 "retMsg": msg
             });
 

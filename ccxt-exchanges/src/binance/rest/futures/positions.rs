@@ -1,8 +1,9 @@
 //! Position management methods for Binance futures.
 
 use super::super::super::{Binance, parser};
-use ccxt_core::{Error, ParseError, Result, types::Position};
+use ccxt_core::{Error, ParseError, Result, json, types::Position};
 use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -139,10 +140,12 @@ impl Binance {
 
         let url = format!("{}/positionRisk", self.urls().fapi_private);
 
-        self.signed_request(url)
+        let data = self
+            .signed_request(url)
             .optional_param("symbol", market_id)
             .merge_json_params(params)
             .execute()
-            .await
+            .await?;
+        json::to_legacy(&data)
     }
 }

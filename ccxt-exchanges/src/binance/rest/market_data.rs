@@ -5,7 +5,7 @@
 
 use super::super::{Binance, BinanceEndpointRouter, constants::endpoints, parser};
 use ccxt_core::{
-    Error, ParseError, Result,
+    Error, ParseError, Result, json,
     time::TimestampUtils,
     types::{
         AggTrade, BidAsk, EndpointType, IntoTickerParams, LastPrice, MarkPrice, OhlcvRequest,
@@ -14,6 +14,7 @@ use ccxt_core::{
 };
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::sync::Arc;
 use tracing::warn;
 use url::Url;
@@ -75,7 +76,7 @@ impl Binance {
         // Status codes: 0 = normal, 1 = system maintenance
         let status_raw = response
             .get("status")
-            .and_then(serde_json::Value::as_i64)
+            .and_then(|value| value.as_i64())
             .ok_or_else(|| {
                 Error::from(ParseError::invalid_format(
                     "status",
@@ -94,7 +95,7 @@ impl Binance {
             updated: None,
             eta: None,
             url: None,
-            info: response,
+            info: json::to_legacy(&response)?,
         })
     }
 

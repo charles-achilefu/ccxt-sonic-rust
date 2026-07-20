@@ -12,10 +12,13 @@
 //! ```rust,no_run
 //! use ccxt_core::http_client::{HttpClient, HttpConfig};
 //!
+//! # async fn example() -> ccxt_core::Result<()> {
 //! let config = HttpConfig::default();
 //! let client = HttpClient::new(config)?;
 //!
 //! let response = client.get("https://example.com/api", None).await?;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Features
@@ -37,3 +40,4 @@ mod tests;
 
 pub use builder::HttpClient;
 pub use config::HttpConfig;
+pub use response::{HttpResponse, HttpResponseBody};

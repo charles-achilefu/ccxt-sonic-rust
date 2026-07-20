@@ -42,9 +42,9 @@
 use super::Binance;
 use super::error::BinanceApiError;
 use super::rate_limiter::RateLimitInfo;
-use ccxt_core::Result;
+use ccxt_core::{Result, json::JsonValue};
 use reqwest::header::HeaderMap;
-use serde_json::Value;
+use serde_json::Value as OutboundJsonValue;
 use std::collections::BTreeMap;
 
 /// HTTP request methods supported by the signed request builder.
@@ -273,13 +273,13 @@ impl<'a> SignedRequestBuilder<'a> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn merge_json_params(mut self, params: Option<Value>) -> Self {
-        if let Some(Value::Object(map)) = params {
+    pub fn merge_json_params(mut self, params: Option<OutboundJsonValue>) -> Self {
+        if let Some(OutboundJsonValue::Object(map)) = params {
             for (key, value) in map {
                 let string_value = match value {
-                    Value::String(s) => s,
-                    Value::Number(n) => n.to_string(),
-                    Value::Bool(b) => b.to_string(),
+                    OutboundJsonValue::String(s) => s,
+                    OutboundJsonValue::Number(n) => n.to_string(),
+                    OutboundJsonValue::Bool(b) => b.to_string(),
                     _ => continue, // Skip arrays, objects, and null
                 };
                 self.params.insert(key, string_value);
@@ -322,7 +322,7 @@ impl<'a> SignedRequestBuilder<'a> {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn execute(self) -> Result<Value> {
+    pub async fn execute(self) -> Result<JsonValue> {
         // Step 1: Check rate limiter - wait if needed
         if let Some(wait_duration) = self.binance.rate_limiter().wait_duration() {
             tokio::time::sleep(wait_duration).await;
@@ -348,7 +348,7 @@ impl<'a> SignedRequestBuilder<'a> {
     }
 
     /// Internal execution logic that can be called multiple times for retry.
-    async fn execute_inner(&self) -> Result<Value> {
+    async fn execute_inner(&self) -> Result<JsonValue> {
         // Get signing timestamp
         let timestamp = self.binance.get_signing_timestamp().await?;
 
@@ -379,34 +379,34 @@ impl<'a> SignedRequestBuilder<'a> {
                 self.binance
                     .base()
                     .http_client
-                    .get(&url, Some(headers))
+                    .get_native(&url, Some(headers))
                     .await
             }
             HttpMethod::Post => {
                 self.binance
                     .base()
                     .http_client
-                    .post(&url, Some(headers), None)
+                    .post_native(&url, Some(headers), None)
                     .await
             }
             HttpMethod::Put => {
                 self.binance
                     .base()
                     .http_client
-                    .put(&url, Some(headers), None)
+                    .put_native(&url, Some(headers), None)
                     .await
             }
             HttpMethod::Delete => {
                 self.binance
                     .base()
                     .http_client
-                    .delete(&url, Some(headers), None)
+                    .delete_native(&url, Some(headers), None)
                     .await
             }
         };
 
         // Handle HTTP errors - try to extract Binance-specific error details
-        let result = match result {
+        let response = match result {
             Ok(value) => value,
             Err(err) => {
                 // Try to extract Binance error code/msg from the error message
@@ -429,12 +429,12 @@ impl<'a> SignedRequestBuilder<'a> {
         };
 
         // Update rate limiter from response headers
-        if let Some(resp_headers) = result.get("responseHeaders") {
-            let rate_info = RateLimitInfo::from_headers(resp_headers);
-            if rate_info.has_data() {
-                self.binance.rate_limiter().update(rate_info);
-            }
+        let rate_info = RateLimitInfo::from_header_map(&response.headers);
+        if rate_info.has_data() {
+            self.binance.rate_limiter().update(rate_info);
         }
+
+        let result = response.into_json()?;
 
         // Check for Binance API error in response body
         // Binance may return HTTP 200 with an error in the JSON body: {"code": -1121, "msg": "..."}
@@ -503,7 +503,7 @@ impl<'a> ApiKeyRequestBuilder<'a> {
     }
 
     /// Executes the request with API key authentication.
-    pub async fn execute(self) -> Result<Value> {
+    pub async fn execute(self) -> Result<JsonValue> {
         // Check rate limiter
         if let Some(wait_duration) = self.binance.rate_limiter().wait_duration() {
             tokio::time::sleep(wait_duration).await;
@@ -531,33 +531,33 @@ impl<'a> ApiKeyRequestBuilder<'a> {
                 self.binance
                     .base()
                     .http_client
-                    .get(&url, Some(headers))
+                    .get_native(&url, Some(headers))
                     .await
             }
             HttpMethod::Post => {
                 self.binance
                     .base()
                     .http_client
-                    .post(&url, Some(headers), None)
+                    .post_native(&url, Some(headers), None)
                     .await
             }
             HttpMethod::Put => {
                 self.binance
                     .base()
                     .http_client
-                    .put(&url, Some(headers), None)
+                    .put_native(&url, Some(headers), None)
                     .await
             }
             HttpMethod::Delete => {
                 self.binance
                     .base()
                     .http_client
-                    .delete(&url, Some(headers), None)
+                    .delete_native(&url, Some(headers), None)
                     .await
             }
         };
 
-        let result = match result {
+        let response = match result {
             Ok(value) => value,
             Err(err) => {
                 // Check for IP ban in exchange errors
@@ -574,12 +574,12 @@ impl<'a> ApiKeyRequestBuilder<'a> {
         };
 
         // Update rate limiter from response headers
-        if let Some(resp_headers) = result.get("responseHeaders") {
-            let rate_info = RateLimitInfo::from_headers(resp_headers);
-            if rate_info.has_data() {
-                self.binance.rate_limiter().update(rate_info);
-            }
+        let rate_info = RateLimitInfo::from_header_map(&response.headers);
+        if rate_info.has_data() {
+            self.binance.rate_limiter().update(rate_info);
         }
+
+        let result = response.into_json()?;
 
         // Check for Binance API error in response body
         if let Some(api_error) = BinanceApiError::from_json(&result) {

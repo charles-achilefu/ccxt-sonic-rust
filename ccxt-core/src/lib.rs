@@ -91,6 +91,7 @@ pub mod credentials;
 pub mod error;
 pub mod exchange;
 pub mod http_client;
+pub mod json;
 pub mod logging;
 pub mod parser_utils;
 pub mod precision;
@@ -120,6 +121,7 @@ pub use circuit_breaker::{
 pub use credentials::{SecretBytes, SecretString};
 // Re-export unified Exchange trait from exchange module
 pub use exchange::{ArcExchange, BoxedExchange, Exchange, ExchangeExt};
+pub use json::{JsonValue, LegacyJsonValue};
 // Re-export capabilities from capability module (new bitflags-based implementation)
 pub use capability::{
     Capabilities, Capability, ExchangeCapabilities, ExchangeCapabilitiesBuilder, TraitCategory,

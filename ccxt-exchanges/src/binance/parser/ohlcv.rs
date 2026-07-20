@@ -1,9 +1,10 @@
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
     types::OHLCV,
 };
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse OHLCV (candlestick/kline) data from Binance market API.
 pub fn parse_ohlcv(data: &Value) -> Result<ccxt_core::types::OHLCV> {
@@ -79,37 +80,37 @@ pub fn parse_ws_ohlcv(data: &Value) -> Result<OHLCV> {
         .ok_or_else(|| Error::from(ParseError::missing_field("k")))?;
 
     let timestamp = kline
-        .get("t")
-        .and_then(serde_json::Value::as_i64)
+        .get(&"t")
+        .and_then(|value| value.as_i64())
         .ok_or_else(|| Error::from(ParseError::missing_field("t")))?;
 
     let open = kline
-        .get("o")
-        .and_then(serde_json::Value::as_str)
+        .get(&"o")
+        .and_then(|value| value.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .ok_or_else(|| Error::from(ParseError::missing_field("o")))?;
 
     let high = kline
-        .get("h")
-        .and_then(serde_json::Value::as_str)
+        .get(&"h")
+        .and_then(|value| value.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .ok_or_else(|| Error::from(ParseError::missing_field("h")))?;
 
     let low = kline
-        .get("l")
-        .and_then(serde_json::Value::as_str)
+        .get(&"l")
+        .and_then(|value| value.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .ok_or_else(|| Error::from(ParseError::missing_field("l")))?;
 
     let close = kline
-        .get("c")
-        .and_then(serde_json::Value::as_str)
+        .get(&"c")
+        .and_then(|value| value.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .ok_or_else(|| Error::from(ParseError::missing_field("c")))?;
 
     let volume = kline
-        .get("v")
-        .and_then(serde_json::Value::as_str)
+        .get(&"v")
+        .and_then(|value| value.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .ok_or_else(|| Error::from(ParseError::missing_field("v")))?;
 

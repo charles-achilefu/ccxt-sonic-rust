@@ -1,4 +1,5 @@
 use super::{parse_decimal, parse_decimal_multi, value_to_hashmap};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -7,7 +8,7 @@ use ccxt_core::{
         financial::{Amount, Price},
     },
 };
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse ticker data from Binance 24hr ticker response.
 pub fn parse_ticker(data: &Value, market: Option<&Market>) -> Result<Ticker> {
@@ -50,7 +51,7 @@ pub fn parse_ticker(data: &Value, market: Option<&Market>) -> Result<Ticker> {
         open_interest: None,
         index_price: None,
         mark_price: None,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -99,7 +100,7 @@ pub fn parse_ws_ticker(data: &Value, market: Option<&Market>) -> Result<Ticker> 
             open_interest: None,
             index_price: parse_decimal(data, "i").map(Price::from),
             mark_price: parse_decimal(data, "p").map(Price::from),
-            info: value_to_hashmap(data),
+            info: value_to_hashmap(data)?,
         });
     }
 
@@ -146,7 +147,7 @@ pub fn parse_ws_ticker(data: &Value, market: Option<&Market>) -> Result<Ticker> 
         open_interest: None,
         index_price: None,
         mark_price: None,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 

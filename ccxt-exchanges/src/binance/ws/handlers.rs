@@ -4,11 +4,12 @@
 
 use crate::binance::Binance;
 use ccxt_core::error::{Error, Result};
+use ccxt_core::json::JsonValue as IngressJsonValue;
 use ccxt_core::types::OrderBook;
 use ccxt_core::types::financial::{Amount, Price};
 use ccxt_core::types::orderbook::{OrderBookDelta, OrderBookEntry};
 use rust_decimal::Decimal;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -403,7 +404,7 @@ impl MessageRouter {
 
     /// Processes a WebSocket message
     async fn handle_message(
-        message: Value,
+        message: IngressJsonValue,
         subscription_manager: Arc<super::subscriptions::SubscriptionManager>,
         listen_key_manager: Option<Arc<super::listen_key::ListenKeyManager>>,
     ) -> Result<()> {
@@ -492,7 +493,7 @@ impl MessageRouter {
     }
 
     /// Extracts the stream name from an incoming message
-    pub fn extract_stream_name(message: &Value) -> Result<String> {
+    pub fn extract_stream_name(message: &IngressJsonValue) -> Result<String> {
         if let Some(stream) = message.get("stream").and_then(|s| s.as_str()) {
             return Ok(stream.to_string());
         }
@@ -618,7 +619,7 @@ impl Drop for MessageRouter {
 /// Processes an order book delta update
 pub async fn handle_orderbook_delta(
     symbol: &str,
-    delta_message: &Value,
+    delta_message: &IngressJsonValue,
     is_futures: bool,
     orderbooks: &Mutex<HashMap<String, OrderBook>>,
 ) -> Result<()> {
@@ -735,7 +736,7 @@ pub async fn fetch_orderbook_snapshot(
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
     use std::sync::Arc;
 
     #[test]

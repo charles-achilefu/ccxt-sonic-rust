@@ -5,12 +5,14 @@
 use super::{HyperLiquid, error, parser};
 use ccxt_core::{
     Error, ParseError, Result,
+    json::{self, JsonValue as IngressJsonValue},
     types::{
         Amount, Balance, Market, Order, OrderBook, OrderSide, OrderType, Price, Ticker, Trade,
     },
 };
 use rust_decimal::Decimal;
 use serde_json::{Map, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::{collections::HashMap, sync::Arc};
 use tracing::{debug, info, warn};
 
@@ -20,7 +22,11 @@ impl HyperLiquid {
     // ============================================================================
 
     /// Make a public info API request.
-    pub(crate) async fn info_request(&self, request_type: &str, payload: Value) -> Result<Value> {
+    pub(crate) async fn info_request(
+        &self,
+        request_type: &str,
+        payload: Value,
+    ) -> Result<IngressJsonValue> {
         let urls = self.urls();
         let url = format!("{}/info", urls.rest);
 
@@ -43,7 +49,12 @@ impl HyperLiquid {
 
         debug!("HyperLiquid info request: {} {:?}", request_type, body);
 
-        let response = self.base().http_client.post(&url, None, Some(body)).await?;
+        let response = self
+            .base()
+            .http_client
+            .post_native(&url, None, Some(body))
+            .await?
+            .into_json()?;
 
         if error::is_error_response(&response) {
             return Err(error::parse_error(&response));
@@ -73,7 +84,7 @@ impl HyperLiquid {
     /// # }
     /// ```
     #[deprecated(since = "0.2.0", note = "Use signed_action() builder instead")]
-    pub async fn exchange_request(&self, action: Value, nonce: u64) -> Result<Value> {
+    pub async fn exchange_request(&self, action: Value, nonce: u64) -> Result<IngressJsonValue> {
         self.signed_action(action).nonce(nonce).execute().await
     }
 
@@ -456,7 +467,7 @@ impl HyperLiquid {
             let side = if szi > 0.0 { "long" } else { "short" };
 
             positions.push(ccxt_core::types::Position {
-                info: pos_data.clone(),
+                info: json::to_legacy(pos_data)?,
                 id: None,
                 symbol,
                 side: Some(side.to_string()),

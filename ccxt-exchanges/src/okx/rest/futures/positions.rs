@@ -2,6 +2,7 @@
 
 use super::super::super::{Okx, parser};
 use ccxt_core::{Error, ParseError, Result, types::Position};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use tracing::warn;
 
 impl Okx {

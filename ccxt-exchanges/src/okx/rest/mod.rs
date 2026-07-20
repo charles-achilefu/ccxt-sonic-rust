@@ -8,9 +8,11 @@ mod market_data;
 mod trading;
 
 use super::{Okx, OkxAuth};
-use ccxt_core::{Error, Result};
+use ccxt_core::{
+    Error, Result,
+    json::{JsonValue as IngressJsonValue, LegacyJsonValue as OutboundJsonValue},
+};
 use reqwest::header::{HeaderMap, HeaderValue};
-use serde_json::Value;
 use std::collections::HashMap;
 use tracing::debug;
 
@@ -101,7 +103,7 @@ impl Okx {
         method: &str,
         path: &str,
         params: Option<&HashMap<String, String>>,
-    ) -> Result<Value> {
+    ) -> Result<IngressJsonValue> {
         let urls = self.urls();
         let mut url = format!("{}{}", urls.rest, path);
 
@@ -125,18 +127,24 @@ impl Okx {
         let response = match method.to_uppercase().as_str() {
             "GET" => {
                 if headers.is_empty() {
-                    self.base().http_client.get(&url, None).await?
+                    self.base().http_client.get_native(&url, None).await?
                 } else {
-                    self.base().http_client.get(&url, Some(headers)).await?
+                    self.base()
+                        .http_client
+                        .get_native(&url, Some(headers))
+                        .await?
                 }
             }
             "POST" => {
                 if headers.is_empty() {
-                    self.base().http_client.post(&url, None, None).await?
+                    self.base()
+                        .http_client
+                        .post_native(&url, None, None)
+                        .await?
                 } else {
                     self.base()
                         .http_client
-                        .post(&url, Some(headers), None)
+                        .post_native(&url, Some(headers), None)
                         .await?
                 }
             }
@@ -147,6 +155,8 @@ impl Okx {
                 )));
             }
         };
+
+        let response = response.into_json()?;
 
         if super::error::is_error_response(&response) {
             return Err(super::error::parse_error(&response));
@@ -173,8 +183,8 @@ impl Okx {
         method: &str,
         path: &str,
         params: Option<&HashMap<String, String>>,
-        body: Option<&Value>,
-    ) -> Result<Value> {
+        body: Option<&OutboundJsonValue>,
+    ) -> Result<IngressJsonValue> {
         self.check_required_credentials()?;
 
         let auth = self.get_auth()?;
@@ -214,18 +224,23 @@ impl Okx {
         debug!("OKX private request: {} {}", method, url);
 
         let response = match method.to_uppercase().as_str() {
-            "GET" => self.base().http_client.get(&url, Some(headers)).await?,
+            "GET" => {
+                self.base()
+                    .http_client
+                    .get_native(&url, Some(headers))
+                    .await?
+            }
             "POST" => {
                 let body_value = body.cloned();
                 self.base()
                     .http_client
-                    .post(&url, Some(headers), body_value)
+                    .post_native(&url, Some(headers), body_value)
                     .await?
             }
             "DELETE" => {
                 self.base()
                     .http_client
-                    .delete(&url, Some(headers), None)
+                    .delete_native(&url, Some(headers), None)
                     .await?
             }
             _ => {
@@ -235,6 +250,8 @@ impl Okx {
                 )));
             }
         };
+
+        let response = response.into_json()?;
 
         if super::error::is_error_response(&response) {
             return Err(super::error::parse_error(&response));

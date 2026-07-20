@@ -68,7 +68,7 @@ impl Binance {
     pub async fn watch_ticker(
         &self,
         symbol: &str,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<Ticker> {
         self.load_markets(false).await?;
         let market = self.base.market(symbol).await?;
@@ -91,7 +91,7 @@ impl Binance {
     pub async fn watch_tickers(
         &self,
         symbols: Option<Vec<String>>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<HashMap<String, Ticker>> {
         self.load_markets(false).await?;
 
@@ -130,7 +130,7 @@ impl Binance {
     pub async fn watch_mark_price(
         &self,
         symbol: &str,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<MarkPrice> {
         self.load_markets(false).await?;
 
@@ -168,7 +168,7 @@ impl Binance {
         &self,
         symbol: &str,
         limit: Option<i64>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<OrderBook> {
         use super::ws::UpdateSpeed;
 
@@ -199,7 +199,7 @@ impl Binance {
         &self,
         symbols: Vec<String>,
         limit: Option<i64>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<HashMap<String, OrderBook>> {
         use super::ws::UpdateSpeed;
 
@@ -252,7 +252,7 @@ impl Binance {
     pub async fn watch_mark_prices(
         &self,
         symbols: Option<Vec<String>>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<HashMap<String, MarkPrice>> {
         self.load_markets(false).await?;
 
@@ -348,7 +348,7 @@ impl Binance {
     /// Streams account balance changes (private user data stream)
     pub async fn watch_balance(
         self: Arc<Self>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<Balance> {
         self.base.load_markets(false).await?;
 
@@ -403,7 +403,7 @@ impl Binance {
         symbol: Option<&str>,
         since: Option<i64>,
         limit: Option<usize>,
-        _params: Option<HashMap<String, Value>>,
+        _params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<Vec<Order>> {
         self.base.load_markets(false).await?;
 
@@ -421,7 +421,7 @@ impl Binance {
         symbol: Option<&str>,
         since: Option<i64>,
         limit: Option<usize>,
-        _params: Option<HashMap<String, Value>>,
+        _params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<Vec<Trade>> {
         let default_market_type = MarketType::from(self.options.default_type);
         let ws = self
@@ -437,7 +437,7 @@ impl Binance {
         symbols: Option<Vec<String>>,
         since: Option<i64>,
         limit: Option<usize>,
-        _params: Option<HashMap<String, Value>>,
+        _params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<Vec<Position>> {
         let default_market_type = MarketType::from(self.options.default_type);
         let ws = self

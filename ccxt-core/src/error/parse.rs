@@ -49,6 +49,10 @@ pub enum ParseError {
     #[error("Failed to deserialize JSON: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// Failed to deserialize inbound JSON with sonic-rs.
+    #[error("Failed to deserialize JSON with sonic-rs: {0}")]
+    SonicJson(Cow<'static, str>),
+
     /// Failed to parse timestamp.
     #[error("Failed to parse timestamp: {0}")]
     Timestamp(Cow<'static, str>),
@@ -77,6 +81,12 @@ pub enum ParseError {
 }
 
 impl ParseError {
+    /// Creates an inbound Sonic JSON parsing error.
+    #[must_use]
+    pub fn sonic_json(error: &sonic_rs::Error) -> Self {
+        Self::SonicJson(Cow::Owned(error.to_string()))
+    }
+
     /// Creates a `MissingField` error with a static string (no allocation).
     #[must_use]
     pub fn missing_field(field: &'static str) -> Self {

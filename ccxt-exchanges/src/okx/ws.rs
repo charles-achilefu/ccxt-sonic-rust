@@ -7,6 +7,7 @@
 use crate::okx::auth::OkxAuth;
 use crate::okx::parser::{parse_orderbook, parse_ticker, parse_trade};
 use ccxt_core::error::{Error, Result};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::types::{
     Balance, BalanceEntry, Fee, Market, Order, OrderBook, OrderSide, OrderStatus, OrderType,
     Ticker, Trade,
@@ -17,7 +18,7 @@ use ccxt_core::ws_exchange::MessageStream;
 use futures::Stream;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -597,16 +598,19 @@ impl OkxWs {
     /// Receives real-time order updates for all instrument types.
     pub async fn subscribe_orders(&self, inst_type: Option<&str>) -> Result<()> {
         let mut arg = serde_json::Map::new();
-        arg.insert("channel".to_string(), Value::String("orders".to_string()));
+        arg.insert(
+            "channel".to_string(),
+            serde_json::Value::String("orders".to_string()),
+        );
         arg.insert(
             "instType".to_string(),
-            Value::String(inst_type.unwrap_or("ANY").to_string()),
+            serde_json::Value::String(inst_type.unwrap_or("ANY").to_string()),
         );
 
         #[allow(clippy::disallowed_methods)]
         let msg = serde_json::json!({
             "op": "subscribe",
-            "args": [Value::Object(arg)]
+            "args": [serde_json::Value::Object(arg)]
         });
 
         self.client.send_json(&msg).await?;
@@ -1263,7 +1267,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_true() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "tickers", "instId": "BTC-USDT"},
                 "data": [{}]
@@ -1276,7 +1280,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_wrong_symbol() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "tickers", "instId": "ETH-USDT"},
                 "data": [{}]
@@ -1289,7 +1293,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_wrong_channel() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "trades", "instId": "BTC-USDT"},
                 "data": [{}]
@@ -1302,7 +1306,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_books5() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "books5", "instId": "BTC-USDT"},
                 "data": [{}]
@@ -1315,7 +1319,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_books50() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "books50-l2", "instId": "BTC-USDT"},
                 "data": [{}]
@@ -1328,7 +1332,7 @@ mod tests {
 
     #[test]
     fn test_is_trade_message_true() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "trades", "instId": "BTC-USDT"},
                 "data": [{}]
@@ -1349,7 +1353,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "tickers", "instId": "BTC-USDT"},
                 "data": [{
@@ -1376,7 +1380,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_with_market() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "tickers", "instId": "BTC-USDT"},
                 "data": [{
@@ -1402,7 +1406,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "tickers", "instId": "BTC-USDT"}
             }"#,
@@ -1417,7 +1421,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "books5", "instId": "BTC-USDT"},
                 "data": [{
@@ -1453,7 +1457,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "books5", "instId": "BTC-USDT"}
             }"#,
@@ -1468,7 +1472,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "trades", "instId": "BTC-USDT"},
                 "data": [{
@@ -1489,7 +1493,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trades_multiple() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "trades", "instId": "BTC-USDT"},
                 "data": [
@@ -1520,7 +1524,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "trades", "instId": "BTC-USDT"}
             }"#,
@@ -1533,7 +1537,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trades_empty_array() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {"channel": "trades", "instId": "BTC-USDT"},
                 "data": []

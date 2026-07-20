@@ -344,7 +344,7 @@ mod eip712_signature_determinism {
 mod market_symbol_format {
     use super::*;
     use ccxt_exchanges::hyperliquid::parser::parse_market;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating valid asset names (uppercase letters, 2-10 chars)
     fn asset_name_strategy() -> impl Strategy<Value = String> {
@@ -548,7 +548,7 @@ mod orderbook_invariants {
     use super::*;
     use ccxt_exchanges::hyperliquid::parser::parse_orderbook;
     use rust_decimal::Decimal;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating valid price strings
     fn price_strategy() -> impl Strategy<Value = String> {
@@ -571,7 +571,7 @@ mod orderbook_invariants {
         /// Test that bids are sorted in descending order
         #[test]
         fn prop_bids_sorted_descending(bid_levels in levels_strategy()) {
-            let bids_json: Vec<serde_json::Value> = bid_levels
+            let bids_json: Vec<sonic_rs::Value> = bid_levels
                 .iter()
                 .map(|(px, sz)| json!({"px": px, "sz": sz}))
                 .collect();
@@ -596,7 +596,7 @@ mod orderbook_invariants {
         /// Test that asks are sorted in ascending order
         #[test]
         fn prop_asks_sorted_ascending(ask_levels in levels_strategy()) {
-            let asks_json: Vec<serde_json::Value> = ask_levels
+            let asks_json: Vec<sonic_rs::Value> = ask_levels
                 .iter()
                 .map(|(px, sz)| json!({"px": px, "sz": sz}))
                 .collect();
@@ -624,11 +624,11 @@ mod orderbook_invariants {
             bid_levels in levels_strategy(),
             ask_levels in levels_strategy()
         ) {
-            let bids_json: Vec<serde_json::Value> = bid_levels
+            let bids_json: Vec<sonic_rs::Value> = bid_levels
                 .iter()
                 .map(|(px, sz)| json!({"px": px, "sz": sz}))
                 .collect();
-            let asks_json: Vec<serde_json::Value> = ask_levels
+            let asks_json: Vec<sonic_rs::Value> = ask_levels
                 .iter()
                 .map(|(px, sz)| json!({"px": px, "sz": sz}))
                 .collect();
@@ -675,7 +675,7 @@ mod trade_data_completeness {
     use ccxt_core::types::OrderSide;
     use ccxt_exchanges::hyperliquid::parser::parse_trade;
     use rust_decimal::Decimal;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating valid timestamps
     fn timestamp_strategy() -> impl Strategy<Value = i64> {
@@ -799,7 +799,7 @@ mod ohlcv_data_validity {
     use super::*;
     use ccxt_exchanges::hyperliquid::parser::parse_ohlcv;
     use rust_decimal::Decimal;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating valid timestamps
     fn timestamp_strategy() -> impl Strategy<Value = i64> {
@@ -929,7 +929,7 @@ mod balance_parsing_accuracy {
     use super::*;
     use ccxt_exchanges::hyperliquid::parser::parse_balance;
     use rust_decimal::Decimal;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating valid account values
     #[allow(dead_code)]
@@ -1009,7 +1009,7 @@ mod balance_parsing_accuracy {
 mod error_response_parsing {
     use super::*;
     use ccxt_exchanges::hyperliquid::error::{is_error_response, parse_error};
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating error messages
     fn error_message_strategy() -> impl Strategy<Value = String> {
@@ -1110,7 +1110,7 @@ mod order_parsing_correctness {
     use super::*;
     use ccxt_core::types::OrderStatus;
     use ccxt_exchanges::hyperliquid::parser::{parse_order, parse_order_status};
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating order statuses
     fn status_strategy() -> impl Strategy<Value = &'static str> {
@@ -1219,7 +1219,7 @@ mod parser_robustness {
     use ccxt_exchanges::hyperliquid::parser::{parse_balance, parse_market, parse_ticker};
     use rust_decimal::Decimal;
     use rust_decimal::prelude::FromPrimitive;
-    use serde_json::json;
+    use sonic_rs::json;
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]

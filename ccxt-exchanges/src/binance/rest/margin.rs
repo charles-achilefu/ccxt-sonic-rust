@@ -10,6 +10,7 @@ use ccxt_core::{
     types::{MarginAdjustment, MarginLoan, MarginRepay},
 };
 use rust_decimal::Decimal;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 impl Binance {
     // ==================== Borrow Methods ====================

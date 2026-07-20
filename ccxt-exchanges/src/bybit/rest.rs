@@ -5,13 +5,14 @@
 use super::{Bybit, BybitAuth, error, parser};
 use ccxt_core::{
     Error, ParseError, Result,
+    json::{JsonValue as IngressJsonValue, LegacyJsonValue as OutboundJsonValue},
     types::{
         Amount, Balance, Market, OHLCV, OhlcvRequest, Order, OrderBook, OrderRequest, OrderSide,
         OrderType, Price, Ticker, TimeInForce, Trade,
     },
 };
 use reqwest::header::{HeaderMap, HeaderValue};
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::{collections::HashMap, sync::Arc};
 use tracing::{debug, info, warn};
 
@@ -80,7 +81,7 @@ impl Bybit {
         method: &str,
         path: &str,
         params: Option<&HashMap<String, String>>,
-    ) -> Result<Value> {
+    ) -> Result<IngressJsonValue> {
         let urls = self.urls();
         let mut url = format!("{}{}", urls.rest, path);
 
@@ -97,8 +98,13 @@ impl Bybit {
         debug!("Bybit public request: {} {}", method, url);
 
         let response = match method.to_uppercase().as_str() {
-            "GET" => self.base().http_client.get(&url, None).await?,
-            "POST" => self.base().http_client.post(&url, None, None).await?,
+            "GET" => self.base().http_client.get_native(&url, None).await?,
+            "POST" => {
+                self.base()
+                    .http_client
+                    .post_native(&url, None, None)
+                    .await?
+            }
             _ => {
                 return Err(Error::invalid_request(format!(
                     "Unsupported HTTP method: {}",
@@ -106,6 +112,8 @@ impl Bybit {
                 )));
             }
         };
+
+        let response = response.into_json()?;
 
         // Check for Bybit error response
         if error::is_error_response(&response) {
@@ -133,8 +141,8 @@ impl Bybit {
         method: &str,
         path: &str,
         params: Option<&HashMap<String, String>>,
-        body: Option<&Value>,
-    ) -> Result<Value> {
+        body: Option<&OutboundJsonValue>,
+    ) -> Result<IngressJsonValue> {
         self.check_required_credentials()?;
 
         let auth = self.get_auth()?;
@@ -189,18 +197,23 @@ impl Bybit {
         debug!("Bybit private request: {} {}", method, url);
 
         let response = match method.to_uppercase().as_str() {
-            "GET" => self.base().http_client.get(&url, Some(headers)).await?,
+            "GET" => {
+                self.base()
+                    .http_client
+                    .get_native(&url, Some(headers))
+                    .await?
+            }
             "POST" => {
                 let body_value = body.cloned();
                 self.base()
                     .http_client
-                    .post(&url, Some(headers), body_value)
+                    .post_native(&url, Some(headers), body_value)
                     .await?
             }
             "DELETE" => {
                 self.base()
                     .http_client
-                    .delete(&url, Some(headers), None)
+                    .delete_native(&url, Some(headers), None)
                     .await?
             }
             _ => {
@@ -210,6 +223,8 @@ impl Bybit {
                 )));
             }
         };
+
+        let response = response.into_json()?;
 
         // Check for Bybit error response
         if error::is_error_response(&response) {

@@ -1,17 +1,18 @@
 //! User data stream handling (balance, orders, positions)
 
 use ccxt_core::error::{Error, Result};
+use ccxt_core::json::JsonValue as IngressJsonValue;
 use ccxt_core::types::{
     Balance, Fee, Order, OrderSide, OrderStatus, OrderType, Position, TakerOrMaker, Trade,
 };
 use rust_decimal::Decimal;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::str::FromStr;
 
 /// Handles balance update messages
 pub async fn handle_balance_message(
-    message: &Value,
+    message: &IngressJsonValue,
     account_type: &str,
     balances: &tokio::sync::RwLock<HashMap<String, Balance>>,
 ) -> Result<()> {
@@ -119,24 +120,21 @@ pub async fn handle_balance_message(
 }
 
 /// Parses a WebSocket order message
-pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
-    let symbol = data
-        .get("s")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+pub fn parse_ws_order(data: &IngressJsonValue) -> Result<Order> {
+    let symbol = data.get("s").and_then(|value| value.as_str()).unwrap_or("");
     let order_id = data
         .get("i")
-        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| value.as_i64())
         .map(|id| id.to_string())
         .unwrap_or_default();
     let client_order_id = data
         .get("c")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .map(String::from);
 
     let status_str = data
         .get("X")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .unwrap_or("NEW");
     let status = match status_str {
         "FILLED" => OrderStatus::Closed,
@@ -148,7 +146,7 @@ pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
 
     let side_str = data
         .get("S")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .unwrap_or("BUY");
     let side = match side_str {
         "SELL" => OrderSide::Sell,
@@ -157,7 +155,7 @@ pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
 
     let type_str = data
         .get("o")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .unwrap_or("LIMIT");
     let order_type = match type_str {
         "MARKET" => OrderType::Market,
@@ -171,23 +169,23 @@ pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
 
     let amount = data
         .get("q")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok())
         .unwrap_or(Decimal::ZERO);
 
     let price = data
         .get("p")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok());
 
     let filled = data
         .get("z")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok());
 
     let cost = data
         .get("Z")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok());
 
     let remaining = filled.map(|fill| amount - fill);
@@ -197,10 +195,10 @@ pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
         _ => None,
     };
 
-    let timestamp = data.get("T").and_then(serde_json::Value::as_i64);
-    let last_trade_timestamp = data.get("T").and_then(serde_json::Value::as_i64);
+    let timestamp = data.get("T").and_then(|value| value.as_i64());
+    let last_trade_timestamp = data.get("T").and_then(|value| value.as_i64());
 
-    Order {
+    Ok(Order {
         id: order_id,
         client_order_id,
         timestamp,
@@ -225,13 +223,13 @@ pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
         trades: None,
         time_in_force: data
             .get("f")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.as_str())
             .map(String::from),
         post_only: None,
         reduce_only: None,
         stop_price: data
             .get("P")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.as_str())
             .and_then(|s| Decimal::from_str(s).ok()),
         trigger_price: None,
         take_profit_price: None,
@@ -242,45 +240,42 @@ pub fn parse_ws_order(data: &serde_json::Map<String, Value>) -> Order {
         callback_rate: None,
         working_type: data
             .get("wt")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.as_str())
             .map(String::from),
-        info: data.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-    }
+        info: ccxt_core::parser_utils::native_value_to_hashmap(data)?,
+    })
 }
 
 /// Parses a WebSocket trade message
-pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
+pub fn parse_ws_trade(data: &IngressJsonValue) -> Result<Trade> {
     let symbol = data
         .get("s")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .ok_or_else(|| Error::invalid_request("Missing symbol field".to_string()))?
         .to_string();
 
     let id = data
         .get("t")
-        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| value.as_i64())
         .map(|v| v.to_string());
 
-    let timestamp = data
-        .get("T")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
+    let timestamp = data.get("T").and_then(|value| value.as_i64()).unwrap_or(0);
 
     let price = data
         .get("L")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok())
         .unwrap_or(Decimal::ZERO);
 
     let amount = data
         .get("l")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok())
         .unwrap_or(Decimal::ZERO);
 
     let cost = data
         .get("Y")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| Decimal::from_str(s).ok())
         .or_else(|| {
             if price > Decimal::ZERO && amount > Decimal::ZERO {
@@ -292,7 +287,7 @@ pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
 
     let side = data
         .get("S")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| match s.to_uppercase().as_str() {
             "BUY" => Some(OrderSide::Buy),
             "SELL" => Some(OrderSide::Sell),
@@ -302,7 +297,7 @@ pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
 
     let trade_type = data
         .get("o")
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .and_then(|s| match s.to_uppercase().as_str() {
             "LIMIT" => Some(OrderType::Limit),
             "MARKET" => Some(OrderType::Market),
@@ -311,12 +306,12 @@ pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
 
     let order_id = data
         .get("i")
-        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| value.as_i64())
         .map(|v| v.to_string());
 
     let taker_or_maker = data
         .get("m")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(|value| value.as_bool())
         .map(|is_maker| {
             if is_maker {
                 TakerOrMaker::Maker
@@ -325,11 +320,11 @@ pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
             }
         });
 
-    let fee = if let Some(fee_cost_str) = data.get("n").and_then(serde_json::Value::as_str) {
+    let fee = if let Some(fee_cost_str) = data.get("n").and_then(|value| value.as_str()) {
         if let Ok(fee_cost) = Decimal::from_str(fee_cost_str) {
             let currency = data
                 .get("N")
-                .and_then(serde_json::Value::as_str)
+                .and_then(|value| value.as_str())
                 .unwrap_or("UNKNOWN")
                 .to_string();
             Some(Fee {
@@ -347,12 +342,7 @@ pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
     let datetime = chrono::DateTime::from_timestamp_millis(timestamp)
         .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string());
 
-    let mut info = HashMap::new();
-    if let Value::Object(map) = data {
-        for (k, v) in map {
-            info.insert(k.clone(), v.clone());
-        }
-    }
+    let info = ccxt_core::parser_utils::native_value_to_hashmap(data)?;
 
     Ok(Trade {
         id,
@@ -383,16 +373,18 @@ pub fn parse_ws_trade(data: &Value) -> Result<Trade> {
 /// # Returns
 ///
 /// An `Order` parsed from the nested order object.
-pub fn parse_order_trade_update_to_order(data: &Value) -> Result<Order> {
+pub fn parse_order_trade_update_to_order(data: &IngressJsonValue) -> Result<Order> {
     let order_data = data
         .get("o")
         .ok_or_else(|| Error::invalid_request("Missing order data 'o' in ORDER_TRADE_UPDATE"))?;
 
-    let order_map = order_data
-        .as_object()
-        .ok_or_else(|| Error::invalid_request("ORDER_TRADE_UPDATE 'o' field is not an object"))?;
+    if !order_data.is_object() {
+        return Err(Error::invalid_request(
+            "ORDER_TRADE_UPDATE 'o' field is not an object",
+        ));
+    }
 
-    Ok(parse_ws_order(order_map))
+    parse_ws_order(order_data)
 }
 
 /// Parses an ORDER_TRADE_UPDATE event into a Trade.
@@ -407,7 +399,7 @@ pub fn parse_order_trade_update_to_order(data: &Value) -> Result<Order> {
 /// # Returns
 ///
 /// A `Trade` if the execution type is TRADE, or an error otherwise.
-pub fn parse_order_trade_update_to_trade(data: &Value) -> Result<Trade> {
+pub fn parse_order_trade_update_to_trade(data: &IngressJsonValue) -> Result<Trade> {
     let order_data = data
         .get("o")
         .ok_or_else(|| Error::invalid_request("Missing order data 'o' in ORDER_TRADE_UPDATE"))?;
@@ -426,7 +418,7 @@ pub fn parse_order_trade_update_to_trade(data: &Value) -> Result<Trade> {
 }
 
 /// Parses a WebSocket position payload
-pub fn parse_ws_position(data: &Value) -> Result<Position> {
+pub fn parse_ws_position(data: &IngressJsonValue) -> Result<Position> {
     let symbol = data["s"]
         .as_str()
         .ok_or_else(|| Error::invalid_request("Missing symbol field"))?
@@ -463,7 +455,7 @@ pub fn parse_ws_position(data: &Value) -> Result<Position> {
     let initial_margin = data["iw"].as_str().and_then(|s| s.parse::<f64>().ok());
 
     Ok(Position {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         id: None,
         symbol,
         side: Some(side),
@@ -495,7 +487,7 @@ pub fn parse_ws_position(data: &Value) -> Result<Position> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // ==================== parse_ws_order tests ====================
 
@@ -517,9 +509,7 @@ mod tests {
             "f": "GTC",
             "P": "0.0"
         });
-
-        let map = data.as_object().unwrap();
-        let order = parse_ws_order(map);
+        let order = parse_ws_order(&data).unwrap();
 
         assert_eq!(order.symbol, "BTCUSDT");
         assert_eq!(order.id, "123456789");
@@ -548,9 +538,7 @@ mod tests {
             "Z": "30000.0",
             "T": 1700000001000_i64
         });
-
-        let map = data.as_object().unwrap();
-        let order = parse_ws_order(map);
+        let order = parse_ws_order(&data).unwrap();
 
         assert_eq!(order.symbol, "ETHUSDT");
         assert_eq!(order.side, OrderSide::Sell);
@@ -578,9 +566,7 @@ mod tests {
             "Z": "0.0",
             "T": 1700000002000_i64
         });
-
-        let map = data.as_object().unwrap();
-        let order = parse_ws_order(map);
+        let order = parse_ws_order(&data).unwrap();
 
         assert_eq!(order.status, OrderStatus::Cancelled);
     }
@@ -602,8 +588,7 @@ mod tests {
                 "X": binance_status, "q": "1.0", "p": "50000.0",
                 "z": "0.0", "Z": "0.0", "T": 1700000000000_i64
             });
-            let map = data.as_object().unwrap();
-            let order = parse_ws_order(map);
+            let order = parse_ws_order(&data).unwrap();
             assert_eq!(
                 order.status, expected,
                 "Status mismatch for {}",
@@ -630,8 +615,7 @@ mod tests {
                 "X": "NEW", "q": "1.0", "p": "50000.0",
                 "z": "0.0", "Z": "0.0", "T": 1700000000000_i64
             });
-            let map = data.as_object().unwrap();
-            let order = parse_ws_order(map);
+            let order = parse_ws_order(&data).unwrap();
             assert_eq!(
                 order.order_type, expected,
                 "Type mismatch for {}",

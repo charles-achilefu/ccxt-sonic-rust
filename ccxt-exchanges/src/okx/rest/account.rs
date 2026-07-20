@@ -5,6 +5,7 @@ use ccxt_core::{
     Error, ParseError, Result,
     types::{Balance, Trade},
 };
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use tracing::warn;
 

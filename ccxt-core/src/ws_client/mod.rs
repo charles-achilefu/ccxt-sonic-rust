@@ -24,9 +24,9 @@ pub use state::{WsConnectionState, WsStats, WsStatsSnapshot};
 pub use subscription::{Subscription, SubscriptionManager};
 
 use crate::error::{Error, Result};
+use crate::json::{JsonValue, LegacyJsonValue};
 use derive_more::Debug;
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -39,11 +39,6 @@ use tokio_tungstenite::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
-
-#[cfg(all(feature = "sonic-ingress", feature = "serde-ingress"))]
-compile_error!("features `sonic-ingress` and `serde-ingress` are mutually exclusive");
-#[cfg(not(any(feature = "sonic-ingress", feature = "serde-ingress")))]
-compile_error!("enable exactly one of `sonic-ingress` or `serde-ingress`");
 
 /// Type alias for WebSocket write half.
 #[allow(dead_code)]
@@ -60,13 +55,8 @@ pub enum IngressJsonError {
     #[error("JSON nesting exceeds the {MAX_INGRESS_JSON_DEPTH}-level ingress limit")]
     NestingLimitExceeded,
     #[error(transparent)]
-    #[cfg(feature = "sonic-ingress")]
     /// sonic-rs rejected the payload.
     ParseSonic(#[from] sonic_rs::Error),
-    #[error(transparent)]
-    #[cfg(feature = "serde-ingress")]
-    /// serde_json rejected the payload.
-    ParseSerde(#[from] serde_json::Error),
 }
 
 /// Async WebSocket client for exchange streaming APIs.
@@ -85,8 +75,8 @@ pub struct WsClient {
     config: WsConfig,
     state: Arc<AtomicU8>,
     subscription_manager: SubscriptionManager,
-    message_tx: mpsc::Sender<Value>,
-    message_rx: Arc<RwLock<mpsc::Receiver<Value>>>,
+    message_tx: mpsc::Sender<JsonValue>,
+    message_rx: Arc<RwLock<mpsc::Receiver<JsonValue>>>,
     write_tx: Arc<RwLock<Option<mpsc::Sender<Message>>>>,
     pub(crate) reconnect_count: AtomicU32,
     shutdown_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
@@ -510,7 +500,7 @@ impl WsClient {
         &self,
         channel: String,
         symbol: Option<String>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<()> {
         let sub_key = Self::subscription_key(&channel, symbol.as_ref());
         let subscription = Subscription {
@@ -543,9 +533,18 @@ impl WsClient {
     }
 
     /// Receives the next available message.
-    pub async fn receive(&self) -> Option<Value> {
+    pub async fn receive(&self) -> Option<JsonValue> {
         let mut rx = self.message_rx.write().await;
         rx.recv().await
+    }
+
+    /// Receives the next message and converts it at the legacy/public boundary.
+    pub async fn receive_legacy(&self) -> Result<Option<LegacyJsonValue>> {
+        let Some(value) = self.receive().await else {
+            return Ok(None);
+        };
+
+        crate::json::to_legacy(&value).map(Some)
     }
 
     /// Returns the current connection state.
@@ -658,7 +657,7 @@ impl WsClient {
 
     /// Sends a JSON-encoded message.
     #[instrument(name = "ws_send_json", skip(self, json))]
-    pub async fn send_json(&self, json: &Value) -> Result<()> {
+    pub async fn send_json(&self, json: &LegacyJsonValue) -> Result<()> {
         let text = serde_json::to_string(json).map_err(Error::from)?;
         self.send_text(text).await
     }
@@ -822,14 +821,11 @@ impl WsClient {
         });
     }
 
-    /// Parses an inbound WebSocket payload using the selected ingress backend.
+    /// Parses an inbound WebSocket payload into the canonical Sonic DOM.
     #[inline]
-    pub fn parse_ingress_json(payload: &[u8]) -> std::result::Result<Value, IngressJsonError> {
+    pub fn parse_ingress_json(payload: &[u8]) -> std::result::Result<JsonValue, IngressJsonError> {
         Self::validate_ingress_json_depth(payload)?;
-        #[cfg(feature = "sonic-ingress")]
-        return Ok(sonic_rs::from_slice(payload)?);
-        #[cfg(feature = "serde-ingress")]
-        return Ok(serde_json::from_slice(payload)?);
+        Ok(sonic_rs::from_slice(payload)?)
     }
 
     #[inline]
@@ -891,8 +887,8 @@ impl WsClient {
     /// This method implements the configured backpressure strategy when the
     /// message channel is full.
     async fn send_with_backpressure(
-        tx: &mpsc::Sender<Value>,
-        message: Value,
+        tx: &mpsc::Sender<JsonValue>,
+        message: JsonValue,
         strategy: BackpressureStrategy,
         dropped_counter: &Arc<AtomicU32>,
     ) {
@@ -955,7 +951,7 @@ impl WsClient {
         &self,
         channel: String,
         symbol: Option<String>,
-        params: Option<HashMap<String, Value>>,
+        params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<()> {
         let msg = WsMessage::Subscribe {
             channel,
@@ -1048,8 +1044,8 @@ mod tests {
         assert_eq!(value["data"]["active"], true);
         assert_eq!(value["data"]["note"], "交易");
 
-        let serde_value: Value = serde_json::from_slice(payload).unwrap();
-        assert_eq!(value, serde_value);
+        fn assert_native(_: &JsonValue) {}
+        assert_native(&value);
     }
 
     #[test]
@@ -1057,8 +1053,15 @@ mod tests {
         assert!(WsClient::parse_ingress_json(br#"{"incomplete":true"#).is_err());
         assert!(WsClient::parse_ingress_json(&[0xff, 0xfe, 0xfd]).is_err());
 
+        let within_limit = format!("{}0{}", "[".repeat(127), "]".repeat(127));
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || assert!(WsClient::parse_ingress_json(within_limit.as_bytes()).is_ok()))
+            .unwrap()
+            .join()
+            .unwrap();
+
         let deeply_nested = format!("{}0{}", "[".repeat(128), "]".repeat(128));
-        assert!(serde_json::from_str::<Value>(&deeply_nested).is_err());
         assert!(matches!(
             WsClient::parse_ingress_json(deeply_nested.as_bytes()),
             Err(IngressJsonError::NestingLimitExceeded)
@@ -1129,9 +1132,42 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(text, serde_json::json!({"kind": "text", "sequence": 1}));
-        assert_eq!(binary, serde_json::json!({"kind": "binary", "sequence": 2}));
+        assert_eq!(text, sonic_rs::json!({"kind": "text", "sequence": 1}));
+        assert_eq!(binary, sonic_rs::json!({"kind": "binary", "sequence": 2}));
         assert_eq!(client.ingress_parse_errors(), 2);
+
+        client.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
+    async fn test_receive_legacy_converts_after_native_dequeue() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            websocket
+                .send(Message::Text(r#"{"kind":"legacy"}"#.into()))
+                .await
+                .unwrap();
+        });
+
+        let client = WsClient::new(WsConfig {
+            url: format!("ws://{address}"),
+            ping_interval: 0,
+            ..WsConfig::default()
+        });
+        client.connect().await.unwrap();
+
+        let value = tokio::time::timeout(Duration::from_secs(1), client.receive_legacy())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value, serde_json::json!({"kind": "legacy"}));
 
         client.disconnect().await.unwrap();
         server.await.unwrap();

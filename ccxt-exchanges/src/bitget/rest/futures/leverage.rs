@@ -3,6 +3,7 @@
 use super::super::super::signed_request::HttpMethod;
 use super::super::super::{Bitget, symbol::BitgetSymbolConverter};
 use ccxt_core::{Error, ParseError, Result};
+use sonic_rs::JsonValueTrait;
 
 impl Bitget {
     /// Set leverage for a symbol.

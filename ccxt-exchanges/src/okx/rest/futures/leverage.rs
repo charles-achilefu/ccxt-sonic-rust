@@ -2,6 +2,7 @@
 
 use super::super::super::{Okx, signed_request::HttpMethod};
 use ccxt_core::{Error, ParseError, Result};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 impl Okx {
     /// Set leverage for a symbol.

@@ -262,7 +262,7 @@ impl AutoReconnectCoordinator {
 
     /// Convert into a stream (requires `tokio-stream`).
     #[cfg(feature = "websocket")]
-    pub fn into_stream(self) -> impl futures::Stream<Item = serde_json::Value> {
+    pub fn into_stream(self) -> impl futures::Stream<Item = crate::json::JsonValue> {
         let client = self.client.clone();
         let coordinator = Arc::new(self);
 

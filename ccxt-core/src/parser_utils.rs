@@ -6,6 +6,7 @@
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, FromStr};
 use serde_json::Value;
+use sonic_rs::JsonValueTrait;
 use std::collections::HashMap;
 
 /// Parse a `Decimal` value from JSON (supports both string and number formats).
@@ -40,6 +41,42 @@ pub fn value_to_hashmap(data: &Value) -> HashMap<String, Value> {
     data.as_object()
         .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default()
+}
+
+/// Parse a `Decimal` from the canonical Sonic JSON DOM.
+pub fn parse_decimal_native(data: &crate::json::JsonValue, key: &str) -> Option<Decimal> {
+    data.get(key).and_then(|value| {
+        if let Some(number) = value.as_f64() {
+            Decimal::from_f64(number)
+        } else if let Some(text) = value.as_str() {
+            if text.is_empty() {
+                None
+            } else {
+                Decimal::from_str(text).ok()
+            }
+        } else {
+            None
+        }
+    })
+}
+
+/// Parse a timestamp from the canonical Sonic JSON DOM.
+pub fn parse_timestamp_native(data: &crate::json::JsonValue, key: &str) -> Option<i64> {
+    data.get(key).and_then(|value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))
+    })
+}
+
+/// Convert a canonical Sonic object at a final public `info` boundary.
+pub fn native_value_to_hashmap(
+    data: &crate::json::JsonValue,
+) -> crate::error::Result<HashMap<String, Value>> {
+    match crate::json::to_legacy(data)? {
+        Value::Object(object) => Ok(object.into_iter().collect()),
+        _ => Ok(HashMap::new()),
+    }
 }
 
 /// Convert millisecond timestamp to ISO8601 datetime string.

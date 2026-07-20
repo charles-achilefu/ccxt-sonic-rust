@@ -15,6 +15,7 @@ use ccxt_core::{
 };
 
 use rust_decimal::Decimal;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -524,10 +525,10 @@ impl WsExchange for Binance {
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 if let Some(data) = msg.as_object() {
-                    if let Some(event_type) = data.get("e").and_then(|e| e.as_str()) {
+                    if let Some(event_type) = data.get(&"e").and_then(|e| e.as_str()) {
                         let order = match event_type {
                             // Spot market order updates
-                            "executionReport" => Some(super::ws::user_data::parse_ws_order(data)),
+                            "executionReport" => super::ws::user_data::parse_ws_order(&msg).ok(),
                             // Futures market order updates
                             "ORDER_TRADE_UPDATE" => {
                                 super::ws::user_data::parse_order_trade_update_to_order(&msg).ok()

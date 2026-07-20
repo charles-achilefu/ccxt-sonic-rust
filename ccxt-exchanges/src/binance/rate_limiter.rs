@@ -75,6 +75,25 @@ pub struct RateLimitInfo {
 }
 
 impl RateLimitInfo {
+    /// Creates rate-limit information from the real HTTP response headers.
+    pub fn from_header_map(headers: &reqwest::header::HeaderMap) -> Self {
+        let parse = |name: &'static str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+        };
+
+        Self {
+            used_weight_1m: parse("x-mbx-used-weight-1m")
+                .or_else(|| parse("x-sapi-used-uid-weight-1m")),
+            used_weight_1s: parse("x-mbx-used-weight-1s").or_else(|| parse("x-mbx-used-weight")),
+            order_count_10s: parse("x-mbx-order-count-10s"),
+            order_count_1d: parse("x-mbx-order-count-1d"),
+            retry_after: parse("retry-after"),
+        }
+    }
+
     /// Creates a new `RateLimitInfo` from response headers.
     ///
     /// # Arguments

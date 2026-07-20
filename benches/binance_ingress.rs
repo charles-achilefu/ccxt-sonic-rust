@@ -1,7 +1,8 @@
 use std::{env, fs, hint::black_box, path::Path};
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use serde_json::Value;
+use serde_json::Value as LegacyValue;
+use sonic_rs::{JsonContainerTrait, Value as SonicValue};
 
 const MAX_DEPTH: usize = 127;
 const AGG_TRADE: &[u8] = br#"{"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","E":1672515782136,"s":"BTCUSDT","a":12345,"p":"30000.1","q":"0.01","f":100,"l":105,"T":1672515782136,"m":true}}"#;
@@ -31,10 +32,16 @@ fn bench_corpus(c: &mut Criterion) {
 
     // Validate compatibility once, outside all timed sections.
     for payload in &messages {
-        let sonic = sonic_rs::from_slice::<Value>(payload).expect("sonic-rs rejected corpus line");
-        let serde =
-            serde_json::from_slice::<Value>(payload).expect("serde_json rejected corpus line");
-        assert_eq!(sonic, serde, "parser value mismatch in corpus");
+        let sonic =
+            sonic_rs::from_slice::<SonicValue>(payload).expect("sonic-rs rejected corpus line");
+        let serde = serde_json::from_slice::<LegacyValue>(payload)
+            .expect("serde_json rejected corpus line");
+        let sonic_at_legacy_boundary =
+            serde_json::to_value(&sonic).expect("Sonic DOM could not convert to legacy JSON");
+        assert_eq!(
+            sonic_at_legacy_boundary, serde,
+            "parser value mismatch in corpus"
+        );
     }
 
     let mut group = c.benchmark_group("binance_ingress_corpus");
@@ -43,7 +50,7 @@ fn bench_corpus(c: &mut Criterion) {
     group.bench_function("sonic-native-limit-255", |b| {
         b.iter(|| {
             for payload in black_box(&messages) {
-                black_box(sonic_rs::from_slice::<Value>(payload).unwrap());
+                black_box(sonic_rs::from_slice::<SonicValue>(payload).unwrap());
             }
         })
     });
@@ -51,14 +58,14 @@ fn bench_corpus(c: &mut Criterion) {
         b.iter(|| {
             for payload in black_box(&messages) {
                 validate_ingress_depth(payload).unwrap();
-                black_box(sonic_rs::from_slice::<Value>(payload).unwrap());
+                black_box(sonic_rs::from_slice::<SonicValue>(payload).unwrap());
             }
         })
     });
     group.bench_function("sonic-post-dom-limit-127", |b| {
         b.iter(|| {
             for payload in black_box(&messages) {
-                let value = sonic_rs::from_slice::<Value>(payload).unwrap();
+                let value = sonic_rs::from_slice::<SonicValue>(payload).unwrap();
                 validate_value_depth(&value).unwrap();
                 black_box(value);
             }
@@ -67,7 +74,7 @@ fn bench_corpus(c: &mut Criterion) {
     group.bench_function("serde_json", |b| {
         b.iter(|| {
             for payload in black_box(&messages) {
-                black_box(serde_json::from_slice::<Value>(payload).unwrap());
+                black_box(serde_json::from_slice::<LegacyValue>(payload).unwrap());
             }
         })
     });
@@ -82,7 +89,7 @@ fn add_parser_benches(
     group.bench_with_input(
         BenchmarkId::new("sonic-native-limit-255", name),
         payload,
-        |b, payload| b.iter(|| sonic_rs::from_slice::<Value>(black_box(payload)).unwrap()),
+        |b, payload| b.iter(|| sonic_rs::from_slice::<SonicValue>(black_box(payload)).unwrap()),
     );
     group.bench_with_input(
         BenchmarkId::new("sonic-pre-scan-limit-127", name),
@@ -90,7 +97,7 @@ fn add_parser_benches(
         |b, payload| {
             b.iter(|| {
                 validate_ingress_depth(black_box(payload)).unwrap();
-                sonic_rs::from_slice::<Value>(payload).unwrap()
+                sonic_rs::from_slice::<SonicValue>(payload).unwrap()
             })
         },
     );
@@ -99,7 +106,7 @@ fn add_parser_benches(
         payload,
         |b, payload| {
             b.iter(|| {
-                let value = sonic_rs::from_slice::<Value>(black_box(payload)).unwrap();
+                let value = sonic_rs::from_slice::<SonicValue>(black_box(payload)).unwrap();
                 validate_value_depth(&value).unwrap();
                 value
             })
@@ -108,7 +115,7 @@ fn add_parser_benches(
     group.bench_with_input(
         BenchmarkId::new("serde_json", name),
         payload,
-        |b, payload| b.iter(|| serde_json::from_slice::<Value>(black_box(payload)).unwrap()),
+        |b, payload| b.iter(|| serde_json::from_slice::<LegacyValue>(black_box(payload)).unwrap()),
     );
 }
 
@@ -157,25 +164,21 @@ fn validate_ingress_depth(payload: &[u8]) -> Result<(), ()> {
 
 // Relies on sonic-rs's built-in 255-level parse limit, then enforces the
 // fork's stricter 127-level policy iteratively without rescanning JSON text.
-fn validate_value_depth(root: &Value) -> Result<(), ()> {
+fn validate_value_depth(root: &SonicValue) -> Result<(), ()> {
     let mut stack = vec![(root, 0_usize)];
     while let Some((value, depth)) = stack.pop() {
-        match value {
-            Value::Array(values) => {
-                let child_depth = depth + 1;
-                if child_depth > MAX_DEPTH {
-                    return Err(());
-                }
-                stack.extend(values.iter().map(|value| (value, child_depth)));
+        if let Some(values) = value.as_array() {
+            let child_depth = depth + 1;
+            if child_depth > MAX_DEPTH {
+                return Err(());
             }
-            Value::Object(values) => {
-                let child_depth = depth + 1;
-                if child_depth > MAX_DEPTH {
-                    return Err(());
-                }
-                stack.extend(values.values().map(|value| (value, child_depth)));
+            stack.extend(values.iter().map(|value| (value, child_depth)));
+        } else if let Some(values) = value.as_object() {
+            let child_depth = depth + 1;
+            if child_depth > MAX_DEPTH {
+                return Err(());
             }
-            _ => {}
+            stack.extend(values.iter().map(|(_, value)| (value, child_depth)));
         }
     }
     Ok(())

@@ -3,8 +3,8 @@
 //! This module provides error parsing for Bybit API responses,
 //! mapping Bybit error codes to ccxt-core Error types.
 
-use ccxt_core::error::Error;
-use serde_json::Value;
+use ccxt_core::{error::Error, json::JsonValue as Value};
+use sonic_rs::JsonValueTrait;
 use std::time::Duration;
 
 /// Bybit error codes and their meanings.
@@ -107,14 +107,11 @@ impl BybitErrorCode {
 /// assert!(error.as_authentication().is_some());
 /// ```
 pub fn parse_error(response: &Value) -> Error {
-    let code = response
-        .get("retCode")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
+    let code = response.get("retCode").and_then(Value::as_i64).unwrap_or(0);
 
     let msg = response
         .get("retMsg")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("Unknown error");
 
     let error_code = BybitErrorCode::from_code(code);
@@ -151,7 +148,7 @@ pub fn parse_error(response: &Value) -> Error {
 ///
 /// `true` if the response indicates an error, `false` otherwise.
 pub fn is_error_response(response: &Value) -> bool {
-    response.get("retCode").and_then(serde_json::Value::as_i64) != Some(0)
+    response.get("retCode").and_then(Value::as_i64) != Some(0)
 }
 
 /// Extracts the error code from a Bybit API response.
@@ -164,10 +161,7 @@ pub fn is_error_response(response: &Value) -> bool {
 ///
 /// The error code as an i64, or 0 if not found.
 pub fn extract_error_code(response: &Value) -> i64 {
-    response
-        .get("retCode")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0)
+    response.get("retCode").and_then(Value::as_i64).unwrap_or(0)
 }
 
 /// Extracts the error message from a Bybit API response.
@@ -182,14 +176,14 @@ pub fn extract_error_code(response: &Value) -> i64 {
 pub fn extract_error_message(response: &Value) -> &str {
     response
         .get("retMsg")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("Unknown error")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
 
     #[test]
     fn test_parse_authentication_error_invalid_api_key() {

@@ -104,8 +104,9 @@
 
 use super::super::Binance;
 use super::super::signed_request::HttpMethod;
-use ccxt_core::{Error, ParseError, Result};
+use ccxt_core::{Error, ParseError, Result, json};
 use serde_json::Value;
+use sonic_rs::JsonValueTrait;
 
 impl Binance {
     // ==================== DAPI Position Mode Methods ====================
@@ -181,12 +182,14 @@ impl Binance {
         // Use DAPI endpoint for coin-margined futures
         let url = format!("{}/positionSide/dual", self.urls().dapi_private);
 
-        self.signed_request(url)
+        let data = self
+            .signed_request(url)
             .method(HttpMethod::Post)
             .param("dualSidePosition", dual_side)
             .merge_json_params(params)
             .execute()
-            .await
+            .await?;
+        json::to_legacy(&data)
     }
 
     /// Fetch current position mode for coin-margined futures (DAPI).
@@ -381,7 +384,7 @@ impl Binance {
             }
         }
 
-        Ok(data)
+        json::to_legacy(&data)
     }
 
     // ==================== DAPI Income History Methods ====================
@@ -537,7 +540,7 @@ impl Binance {
             }
         }
 
-        Ok(data)
+        json::to_legacy(&data)
     }
 
     // ==================== DAPI Commission Rate Methods ====================
@@ -648,7 +651,7 @@ impl Binance {
             }
         }
 
-        Ok(data)
+        json::to_legacy(&data)
     }
 
     // ==================== DAPI ADL Quantile Methods ====================
@@ -786,7 +789,7 @@ impl Binance {
             }
         }
 
-        Ok(data)
+        json::to_legacy(&data)
     }
 
     // ==================== DAPI Force Orders Methods ====================
@@ -968,6 +971,6 @@ impl Binance {
             }
         }
 
-        Ok(data)
+        json::to_legacy(&data)
     }
 }

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use super::value_to_hashmap;
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -10,7 +11,7 @@ use ccxt_core::{
     },
 };
 use rust_decimal::Decimal;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::str::FromStr;
 
 /// Parse orderbook data from Binance depth response.
@@ -40,7 +41,7 @@ pub fn parse_orderbook(data: &Value, symbol: String) -> Result<OrderBook> {
         is_synced: false,
         needs_resync: false,
         last_resync_time: 0,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -71,7 +72,7 @@ pub fn parse_ws_orderbook(data: &Value, symbol: String) -> Result<OrderBook> {
         is_synced: false,
         needs_resync: false,
         last_resync_time: 0,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 

@@ -6,11 +6,12 @@
 
 use crate::bybit::parser::{parse_orderbook, parse_ticker, parse_trade};
 use ccxt_core::error::{Error, Result};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::types::{Market, OrderBook, Ticker, Trade};
 use ccxt_core::ws_client::{WsClient, WsConfig, WsConnectionState};
 use ccxt_core::ws_exchange::MessageStream;
 use futures::Stream;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -710,7 +711,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_snapshot() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "tickers.BTCUSDT",
                 "type": "snapshot",
@@ -741,7 +742,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_with_market() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "tickers.BTCUSDT",
                 "type": "snapshot",
@@ -770,7 +771,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "tickers.BTCUSDT",
                 "type": "snapshot",
@@ -787,7 +788,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_snapshot() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "orderbook.50.BTCUSDT",
                 "type": "snapshot",
@@ -830,7 +831,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "orderbook.50.BTCUSDT",
                 "type": "snapshot",
@@ -845,7 +846,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_empty_sides() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "orderbook.50.BTCUSDT",
                 "type": "snapshot",
@@ -870,7 +871,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade_single() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "publicTrade.BTCUSDT",
                 "type": "snapshot",
@@ -894,7 +895,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trades_multiple() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "publicTrade.BTCUSDT",
                 "type": "snapshot",
@@ -935,7 +936,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "publicTrade.BTCUSDT",
                 "type": "snapshot",
@@ -950,7 +951,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trades_empty_array() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "publicTrade.BTCUSDT",
                 "type": "snapshot",
@@ -968,7 +969,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_true() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "tickers.BTCUSDT",
                 "type": "snapshot",
@@ -983,7 +984,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_wrong_symbol() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "tickers.ETHUSDT",
                 "type": "snapshot",
@@ -998,7 +999,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_wrong_topic() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "publicTrade.BTCUSDT",
                 "type": "snapshot",
@@ -1013,7 +1014,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_depth_50() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "orderbook.50.BTCUSDT",
                 "type": "snapshot",
@@ -1028,7 +1029,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_depth_200() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "orderbook.200.BTCUSDT",
                 "type": "snapshot",
@@ -1043,7 +1044,7 @@ mod tests {
 
     #[test]
     fn test_is_trade_message_true() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "publicTrade.BTCUSDT",
                 "type": "snapshot",
@@ -1058,7 +1059,7 @@ mod tests {
 
     #[test]
     fn test_is_trade_message_wrong_topic() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "topic": "tickers.BTCUSDT",
                 "type": "snapshot",

@@ -25,6 +25,8 @@
 //! ```
 
 use ccxt_core::error::Error as CoreError;
+use ccxt_core::json::JsonValue;
+use sonic_rs::JsonValueTrait;
 use thiserror::Error;
 
 #[cfg(test)]
@@ -87,14 +89,14 @@ impl BinanceApiError {
     ///
     /// ```rust
     /// use ccxt_exchanges::binance::error::BinanceApiError;
-    /// use serde_json::json;
+    /// use sonic_rs::json;
     ///
     /// let response = json!({"code": -1121, "msg": "Invalid symbol."});
     /// let err = BinanceApiError::from_json(&response);
     /// assert!(err.is_some());
     /// assert_eq!(err.unwrap().code, -1121);
     /// ```
-    pub fn from_json(json: &serde_json::Value) -> Option<Self> {
+    pub fn from_json(json: &JsonValue) -> Option<Self> {
         let code = json.get("code")?.as_i64()? as i32;
         let msg = json.get("msg")?.as_str()?.to_string();
         Some(Self { code, msg })
@@ -509,7 +511,7 @@ mod tests {
 
     #[test]
     fn test_binance_api_error_from_json() {
-        let json = serde_json::json!({"code": -1121, "msg": "Invalid symbol."});
+        let json = sonic_rs::json!({"code": -1121, "msg": "Invalid symbol."});
         let err = BinanceApiError::from_json(&json);
         assert!(err.is_some());
         let err = err.unwrap();
@@ -520,15 +522,15 @@ mod tests {
     #[test]
     fn test_binance_api_error_from_json_missing_fields() {
         // Missing code
-        let json = serde_json::json!({"msg": "Invalid symbol."});
+        let json = sonic_rs::json!({"msg": "Invalid symbol."});
         assert!(BinanceApiError::from_json(&json).is_none());
 
         // Missing msg
-        let json = serde_json::json!({"code": -1121});
+        let json = sonic_rs::json!({"code": -1121});
         assert!(BinanceApiError::from_json(&json).is_none());
 
         // Empty object
-        let json = serde_json::json!({});
+        let json = sonic_rs::json!({});
         assert!(BinanceApiError::from_json(&json).is_none());
     }
 

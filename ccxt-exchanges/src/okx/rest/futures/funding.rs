@@ -5,6 +5,7 @@ use ccxt_core::{
     Error, ParseError, Result,
     types::{FundingRate, FundingRateHistory},
 };
+use sonic_rs::JsonContainerTrait;
 use std::collections::HashMap;
 use tracing::warn;
 

@@ -39,7 +39,7 @@
 //! ```
 
 use super::{HyperLiquid, error};
-use ccxt_core::{Error, Result};
+use ccxt_core::{Error, Result, json::JsonValue as IngressJsonValue};
 use serde_json::{Map, Value};
 
 /// Builder for creating authenticated Hyperliquid exchange actions.
@@ -202,7 +202,7 @@ impl<'a> HyperliquidSignedRequestBuilder<'a> {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn execute(self) -> Result<Value> {
+    pub async fn execute(self) -> Result<IngressJsonValue> {
         // Step 1: Validate that private key is configured
         let auth = self
             .hyperliquid
@@ -250,8 +250,9 @@ impl<'a> HyperliquidSignedRequestBuilder<'a> {
             .hyperliquid
             .base()
             .http_client
-            .post(&url, None, Some(body))
-            .await?;
+            .post_native(&url, None, Some(body))
+            .await?
+            .into_json()?;
 
         // Step 8: Check for error response
         if error::is_error_response(&response) {

@@ -5,8 +5,8 @@
 
 use crate::binance::parser;
 use ccxt_core::error::Result;
+use ccxt_core::json::JsonValue as IngressJsonValue;
 use ccxt_core::types::{BidAsk, MarkPrice, Market, OHLCV, Ticker, Trade};
-use serde_json::Value;
 
 /// Trait for parsing WebSocket stream messages into typed data.
 ///
@@ -24,7 +24,7 @@ pub trait StreamParser {
     ///
     /// # Returns
     /// The parsed data or an error if parsing fails
-    fn parse(message: &Value, market: Option<&Market>) -> Result<Self::Output>;
+    fn parse(message: &IngressJsonValue, market: Option<&Market>) -> Result<Self::Output>;
 }
 
 /// Parser for ticker stream messages.
@@ -33,7 +33,7 @@ pub struct TickerParser;
 impl StreamParser for TickerParser {
     type Output = Ticker;
 
-    fn parse(message: &Value, market: Option<&Market>) -> Result<Self::Output> {
+    fn parse(message: &IngressJsonValue, market: Option<&Market>) -> Result<Self::Output> {
         parser::parse_ws_ticker(message, market)
     }
 }
@@ -44,7 +44,7 @@ pub struct TradeParser;
 impl StreamParser for TradeParser {
     type Output = Trade;
 
-    fn parse(message: &Value, market: Option<&Market>) -> Result<Self::Output> {
+    fn parse(message: &IngressJsonValue, market: Option<&Market>) -> Result<Self::Output> {
         parser::parse_ws_trade(message, market)
     }
 }
@@ -55,7 +55,7 @@ pub struct OhlcvParser;
 impl StreamParser for OhlcvParser {
     type Output = OHLCV;
 
-    fn parse(message: &Value, _market: Option<&Market>) -> Result<Self::Output> {
+    fn parse(message: &IngressJsonValue, _market: Option<&Market>) -> Result<Self::Output> {
         parser::parse_ws_ohlcv(message)
     }
 }
@@ -66,7 +66,7 @@ pub struct MarkPriceParser;
 impl StreamParser for MarkPriceParser {
     type Output = MarkPrice;
 
-    fn parse(message: &Value, _market: Option<&Market>) -> Result<Self::Output> {
+    fn parse(message: &IngressJsonValue, _market: Option<&Market>) -> Result<Self::Output> {
         parser::parse_ws_mark_price(message)
     }
 }
@@ -77,7 +77,7 @@ pub struct BidAskParser;
 impl StreamParser for BidAskParser {
     type Output = BidAsk;
 
-    fn parse(message: &Value, _market: Option<&Market>) -> Result<Self::Output> {
+    fn parse(message: &IngressJsonValue, _market: Option<&Market>) -> Result<Self::Output> {
         parser::parse_ws_bid_ask(message)
     }
 }
@@ -85,7 +85,7 @@ impl StreamParser for BidAskParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
 
     #[test]
     fn test_ticker_parser() {

@@ -1,4 +1,5 @@
 use super::value_to_hashmap;
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -7,7 +8,7 @@ use ccxt_core::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse market data from Binance exchange info.
 pub fn parse_market(data: &Value) -> Result<Market> {
@@ -204,7 +205,7 @@ pub fn parse_market(data: &Value) -> Result<Market> {
             }),
             leverage: None,
         },
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -288,7 +289,7 @@ pub fn parse_currency(data: &Value) -> Result<ccxt_core::types::Currency> {
                 fee,
                 precision,
                 limits,
-                info: value_to_hashmap(network_data),
+                info: value_to_hashmap(network_data)?,
             };
 
             networks.insert(network_id, network);
@@ -319,7 +320,7 @@ pub fn parse_currency(data: &Value) -> Result<ccxt_core::types::Currency> {
         } else {
             Some("crypto".to_string())
         },
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 

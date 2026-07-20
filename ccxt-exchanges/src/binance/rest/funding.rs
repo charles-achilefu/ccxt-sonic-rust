@@ -8,6 +8,7 @@ use ccxt_core::{
     Error, Result,
     types::{DepositAddress, DepositWithdrawFee, Transaction, TransactionType},
 };
+use sonic_rs::JsonContainerTrait;
 use std::collections::BTreeMap;
 
 impl Binance {

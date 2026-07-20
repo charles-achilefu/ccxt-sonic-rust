@@ -2,10 +2,11 @@
 
 use super::super::super::{Binance, parser, signed_request::HttpMethod};
 use ccxt_core::{
-    Error, Result,
+    Error, Result, json,
     types::{LeverageTier, MarketType},
 };
 use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::{BTreeMap, HashMap};
 
 impl Binance {
@@ -67,10 +68,16 @@ impl Binance {
             .execute()
             .await?;
 
-        let leverages_data = if let Some(positions) = response.get("positions") {
-            positions.as_array().cloned().unwrap_or_default()
+        let leverages_data: Vec<_> = if let Some(positions) = response.get("positions") {
+            positions
+                .as_array()
+                .map(|items| items.iter().collect())
+                .unwrap_or_default()
         } else if response.is_array() {
-            response.as_array().cloned().unwrap_or_default()
+            response
+                .as_array()
+                .map(|items| items.iter().collect())
+                .unwrap_or_default()
         } else {
             vec![]
         };
@@ -78,7 +85,7 @@ impl Binance {
         let mut leverages = BTreeMap::new();
 
         for item in leverages_data {
-            if let Ok(leverage) = parser::parse_leverage(&item, None) {
+            if let Ok(leverage) = parser::parse_leverage(item, None) {
                 if let Some(ref filter_symbols) = symbols {
                     if filter_symbols.contains(&leverage.symbol) {
                         leverages.insert(leverage.symbol.clone(), leverage);
@@ -151,12 +158,13 @@ impl Binance {
 
         let response = builder.execute().await?;
 
-        let result: HashMap<String, Value> = serde_json::from_value(response).map_err(|e| {
-            Error::from(ccxt_core::ParseError::invalid_format(
-                "data",
-                format!("Failed to parse response: {}", e),
-            ))
-        })?;
+        let result: HashMap<String, Value> = serde_json::from_value(json::to_legacy(&response)?)
+            .map_err(|e| {
+                Error::from(ccxt_core::ParseError::invalid_format(
+                    "data",
+                    format!("Failed to parse response: {}", e),
+                ))
+            })?;
 
         Ok(result)
     }
@@ -176,11 +184,13 @@ impl Binance {
 
         let url = format!("{}/leverageBracket", self.urls().fapi_private);
 
-        self.signed_request(url)
+        let data = self
+            .signed_request(url)
             .optional_param("symbol", market_id)
             .merge_json_params(params)
             .execute()
-            .await
+            .await?;
+        json::to_legacy(&data)
     }
 
     /// Fetch leverage tier information for trading pairs.

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use super::{parse_decimal_multi, parse_f64, value_to_hashmap};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -10,7 +11,7 @@ use ccxt_core::{
     },
 };
 use rust_decimal::Decimal;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse trade data from Binance trade response.
 pub fn parse_trade(data: &Value, market: Option<&Market>) -> Result<Trade> {
@@ -69,7 +70,7 @@ pub fn parse_trade(data: &Value, market: Option<&Market>) -> Result<Trade> {
         amount: Amount::new(amount),
         cost: cost.map(Cost::new),
         fee: None,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -136,7 +137,7 @@ pub fn parse_ws_trade(data: &Value, market: Option<&Market>) -> Result<Trade> {
         amount: Amount::from(amount.unwrap_or(Decimal::ZERO)),
         cost: cost.map(Cost::from),
         fee: None,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 

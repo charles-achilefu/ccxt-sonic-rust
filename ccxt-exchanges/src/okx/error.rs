@@ -3,8 +3,8 @@
 //! This module provides error parsing for OKX API responses,
 //! mapping OKX error codes to ccxt-core Error types.
 
-use ccxt_core::error::Error;
-use serde_json::Value;
+use ccxt_core::{error::Error, json::JsonValue as Value};
+use sonic_rs::JsonValueTrait;
 use std::time::Duration;
 
 /// OKX error codes and their meanings.
@@ -113,12 +113,12 @@ impl OkxErrorCode {
 pub fn parse_error(response: &Value) -> Error {
     let code = response
         .get("code")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("unknown");
 
     let msg = response
         .get("msg")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("Unknown error");
 
     let error_code = OkxErrorCode::from_code(code);
@@ -155,7 +155,7 @@ pub fn parse_error(response: &Value) -> Error {
 ///
 /// `true` if the response indicates an error, `false` otherwise.
 pub fn is_error_response(response: &Value) -> bool {
-    response.get("code").and_then(serde_json::Value::as_str) != Some("0")
+    response.get("code").and_then(Value::as_str) != Some("0")
 }
 
 /// Extracts the error code from an OKX API response.
@@ -170,7 +170,7 @@ pub fn is_error_response(response: &Value) -> bool {
 pub fn extract_error_code(response: &Value) -> &str {
     response
         .get("code")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("unknown")
 }
 
@@ -186,14 +186,14 @@ pub fn extract_error_code(response: &Value) -> &str {
 pub fn extract_error_message(response: &Value) -> &str {
     response
         .get("msg")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("Unknown error")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
 
     #[test]
     fn test_parse_authentication_error_invalid_api_key() {

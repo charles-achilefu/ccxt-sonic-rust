@@ -2,10 +2,11 @@
 
 use super::super::super::{Binance, parser};
 use ccxt_core::{
-    Error, ParseError, Result,
+    Error, ParseError, Result, json,
     types::{FeeFundingRate, FeeFundingRateHistory, MarketType},
 };
 use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::{BTreeMap, HashMap};
 use tracing::warn;
 
@@ -230,6 +231,6 @@ impl Binance {
 
         let data = request.merge_json_params(json_params).execute().await?;
 
-        Ok(data)
+        json::to_legacy(&data)
     }
 }

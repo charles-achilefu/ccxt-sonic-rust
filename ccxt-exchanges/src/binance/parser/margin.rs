@@ -1,5 +1,6 @@
 #![allow(dead_code, clippy::unnecessary_wraps)]
 
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -8,7 +9,7 @@ use ccxt_core::{
         MaxTransferable,
     },
 };
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse borrow interest rate data from Binance margin API.
 pub fn parse_borrow_rate(data: &Value, currency: &str, symbol: Option<&str>) -> Result<BorrowRate> {
@@ -33,14 +34,14 @@ pub fn parse_borrow_rate(data: &Value, currency: &str, symbol: Option<&str>) -> 
             sym.to_string(),
             rate,
             timestamp,
-            data.clone(),
+            ccxt_core::json::to_legacy(data)?,
         ))
     } else {
         Ok(BorrowRate::new_cross(
             currency.to_string(),
             rate,
             timestamp,
-            data.clone(),
+            ccxt_core::json::to_legacy(data)?,
         ))
     }
 }
@@ -79,7 +80,7 @@ pub fn parse_margin_loan(data: &Value) -> Result<MarginLoan> {
         amount,
         timestamp,
         status,
-        data.clone(),
+        ccxt_core::json::to_legacy(data)?,
     ))
 }
 
@@ -130,7 +131,7 @@ pub fn parse_margin_adjustment(data: &Value) -> Result<MarginAdjustment> {
         transfer_type,
         timestamp,
         status,
-        data.clone(),
+        ccxt_core::json::to_legacy(data)?,
     ))
 }
 
@@ -184,7 +185,7 @@ pub fn parse_borrow_interest(data: &Value) -> Result<BorrowInterest> {
         interest_rate,
         principal,
         timestamp,
-        data.clone(),
+        ccxt_core::json::to_legacy(data)?,
     ))
 }
 
@@ -237,7 +238,7 @@ pub fn parse_borrow_rate_history(data: &Value, currency: &str) -> Result<BorrowR
         timestamp,
         datetime,
         vip_level,
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
     })
 }
 
@@ -286,7 +287,7 @@ pub fn parse_isolated_borrow_rates(
                 period: 86400000,
                 timestamp,
                 datetime,
-                info: item.clone(),
+                info: ccxt_core::json::to_legacy(item)?,
             };
 
             rates_map.insert(symbol.to_string(), isolated_rate);
@@ -326,7 +327,7 @@ pub fn parse_max_borrowable(
         symbol,
         timestamp,
         datetime,
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
     })
 }
 
@@ -353,6 +354,6 @@ pub fn parse_max_transferable(
         symbol,
         timestamp,
         datetime,
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
     })
 }

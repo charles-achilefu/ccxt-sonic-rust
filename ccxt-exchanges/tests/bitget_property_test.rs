@@ -412,7 +412,7 @@ mod error_response_parsing {
     use ccxt_exchanges::bitget::error::{
         BitgetErrorCode, extract_error_code, extract_error_message, is_error_response, parse_error,
     };
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating known Bitget error codes
     fn known_error_code_strategy() -> impl Strategy<Value = &'static str> {
@@ -457,7 +457,7 @@ mod error_response_parsing {
     }
 
     // Strategy for generating valid Bitget error responses
-    fn error_response_strategy() -> impl Strategy<Value = serde_json::Value> {
+    fn error_response_strategy() -> impl Strategy<Value = sonic_rs::Value> {
         (any_error_code_strategy(), error_message_strategy()).prop_map(|(code, msg)| {
             json!({
                 "code": code,
@@ -467,7 +467,7 @@ mod error_response_parsing {
     }
 
     // Strategy for generating success responses
-    fn success_response_strategy() -> impl Strategy<Value = serde_json::Value> {
+    fn success_response_strategy() -> impl Strategy<Value = sonic_rs::Value> {
         Just(json!({
             "code": "00000",
             "msg": "success",
@@ -663,7 +663,7 @@ mod error_response_parsing {
 mod orderbook_sorting_invariant {
     use super::*;
     use ccxt_exchanges::bitget::parse_orderbook;
-    use serde_json::json;
+    use sonic_rs::json;
 
     // Strategy for generating valid price strings (positive decimals)
     fn price_strategy() -> impl Strategy<Value = String> {
@@ -715,7 +715,7 @@ mod orderbook_sorting_invariant {
         /// Test that bids are sorted in descending order by price after parsing
         #[test]
         fn prop_bids_sorted_descending(entries in orderbook_side_strategy()) {
-            let bids_json: Vec<serde_json::Value> = entries
+            let bids_json: Vec<sonic_rs::Value> = entries
                 .iter()
                 .map(|(price, amount)| json!([price, amount]))
                 .collect();
@@ -743,7 +743,7 @@ mod orderbook_sorting_invariant {
         /// Test that asks are sorted in ascending order by price after parsing
         #[test]
         fn prop_asks_sorted_ascending(entries in orderbook_side_strategy()) {
-            let asks_json: Vec<serde_json::Value> = entries
+            let asks_json: Vec<sonic_rs::Value> = entries
                 .iter()
                 .map(|(price, amount)| json!([price, amount]))
                 .collect();
@@ -774,12 +774,12 @@ mod orderbook_sorting_invariant {
             bid_entries in orderbook_side_strategy(),
             ask_entries in orderbook_side_strategy()
         ) {
-            let bids_json: Vec<serde_json::Value> = bid_entries
+            let bids_json: Vec<sonic_rs::Value> = bid_entries
                 .iter()
                 .map(|(price, amount)| json!([price, amount]))
                 .collect();
 
-            let asks_json: Vec<serde_json::Value> = ask_entries
+            let asks_json: Vec<sonic_rs::Value> = ask_entries
                 .iter()
                 .map(|(price, amount)| json!([price, amount]))
                 .collect();
@@ -813,7 +813,7 @@ mod orderbook_sorting_invariant {
         /// Test that all entries are preserved (no data loss)
         #[test]
         fn prop_all_entries_preserved(entries in orderbook_side_strategy()) {
-            let bids_json: Vec<serde_json::Value> = entries
+            let bids_json: Vec<sonic_rs::Value> = entries
                 .iter()
                 .map(|(price, amount)| json!([price, amount]))
                 .collect();
@@ -930,7 +930,7 @@ mod decimal_precision_preservation {
         #[test]
         fn prop_ticker_price_precision(price_str in decimal_string_strategy()) {
             use ccxt_exchanges::bitget::parse_ticker;
-            use serde_json::json;
+            use sonic_rs::json;
 
             prop_assume!(!price_str.is_empty() && price_str != "0.");
             prop_assume!(Decimal::from_str(&price_str).is_ok());
@@ -1034,7 +1034,7 @@ mod timestamp_conversion_consistency {
         #[test]
         fn prop_timestamp_preserved_in_ticker(ts in timestamp_strategy()) {
             use ccxt_exchanges::bitget::parse_ticker;
-            use serde_json::json;
+            use sonic_rs::json;
 
             let data = json!({
                 "symbol": "BTCUSDT",

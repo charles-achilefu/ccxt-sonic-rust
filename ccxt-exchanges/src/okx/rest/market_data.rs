@@ -5,6 +5,7 @@ use ccxt_core::{
     Error, ParseError, Result,
     types::{Market, OHLCV, OhlcvRequest, OrderBook, Ticker, Trade},
 };
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::{collections::HashMap, sync::Arc};
 use tracing::{info, warn};
 

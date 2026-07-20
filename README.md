@@ -81,6 +81,9 @@ For WebSocket examples and advanced usage (polymorphism), see the [`examples/`](
 
 ## 🏗️ Architecture
 
+See [JSON ingress and compatibility boundaries](docs/json-ingress.md) for the
+Sonic-native REST/WebSocket dataflow and the explicit Serde egress rules.
+
 The project is structured as a workspace:
 
 - **`ccxt-core`**: Defines the unified `Exchange` and `WsExchange` traits, standard types, and error handling logic.

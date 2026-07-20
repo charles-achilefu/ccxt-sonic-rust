@@ -99,7 +99,7 @@ fn bench_fetch_ohlcv(c: &mut Criterion) {
 
 /// Benchmark parsing market data from HyperLiquid.
 fn bench_parse_market(c: &mut Criterion) {
-    let data = json!({
+    let data = sonic_rs::json!({
         "name": "BTC",
         "szDecimals": 8,
         "maxLeverage": 50,
@@ -117,7 +117,7 @@ fn bench_parse_market(c: &mut Criterion) {
 
 /// Benchmark parsing ticker data from HyperLiquid.
 fn bench_parse_ticker(c: &mut Criterion) {
-    let data = json!({
+    let data = sonic_rs::json!({
         "coin": "BTC",
         "mid": "50000.00",
         "funding": "0.0001"
@@ -133,7 +133,7 @@ fn bench_parse_ticker(c: &mut Criterion) {
 
 /// Benchmark parsing trade data from HyperLiquid.
 fn bench_parse_trade(c: &mut Criterion) {
-    let data = json!({
+    let data = sonic_rs::json!({
         "coin": "BTC",
         "side": "A",
         "px": "50000.00",

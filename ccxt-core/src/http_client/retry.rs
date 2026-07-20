@@ -1,14 +1,13 @@
 use crate::error::Result;
-use serde_json::Value;
 use tracing::{debug, error, warn};
 
 use super::builder::HttpClient;
 
 impl HttpClient {
-    pub(crate) async fn execute_with_retry<F, Fut>(&self, operation: F) -> Result<Value>
+    pub(crate) async fn execute_with_retry<T, F, Fut>(&self, operation: F) -> Result<T>
     where
         F: Fn() -> Fut,
-        Fut: std::future::Future<Output = Result<Value>>,
+        Fut: std::future::Future<Output = Result<T>>,
     {
         let mut attempt = 0;
         loop {

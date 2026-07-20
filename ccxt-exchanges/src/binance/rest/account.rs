@@ -10,6 +10,7 @@ use ccxt_core::{
     Error, ParseError, Result,
     types::{Balance, Currency, EndpointType, FeeTradingFee, MarketType, Trade},
 };
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use tracing::warn;
 

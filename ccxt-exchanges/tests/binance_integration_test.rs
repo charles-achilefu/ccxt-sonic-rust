@@ -472,7 +472,7 @@ async fn test_check_required_credentials_without_keys() {
 #[cfg(test)]
 mod parser_tests {
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
 
     #[test]
     fn test_parse_market() {

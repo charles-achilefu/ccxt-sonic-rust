@@ -2,9 +2,10 @@
 //!
 //! Converts Binance API response data into standardized CCXT format structures.
 
+use ccxt_core::json::JsonValue as Value;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, FromStr};
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 
 // Re-export all parser functions
@@ -78,11 +79,11 @@ pub(crate) fn parse_decimal_multi(data: &Value, keys: &[&str]) -> Option<Decimal
     None
 }
 
-/// Convert a JSON `Value` into a `HashMap<String, Value>`.
-pub(crate) fn value_to_hashmap(data: &Value) -> HashMap<String, Value> {
-    data.as_object()
-        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default()
+/// Convert a Sonic object at a final public `info` boundary.
+pub(crate) fn value_to_hashmap(
+    data: &Value,
+) -> ccxt_core::Result<HashMap<String, serde_json::Value>> {
+    ccxt_core::parser_utils::native_value_to_hashmap(data)
 }
 
 /// Parse an array of orderbook entries from JSON.
@@ -99,7 +100,7 @@ pub(crate) fn parse_order_book_entries(data: &Value) -> Vec<ccxt_core::types::Or
                 .filter_map(|item| {
                     let price = if let Some(arr) = item.as_array() {
                         arr.first()
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(Value::as_str)
                             .and_then(|s| Decimal::from_str(s).ok())
                     } else {
                         None
@@ -107,7 +108,7 @@ pub(crate) fn parse_order_book_entries(data: &Value) -> Vec<ccxt_core::types::Or
 
                     let amount = if let Some(arr) = item.as_array() {
                         arr.get(1)
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(Value::as_str)
                             .and_then(|s| Decimal::from_str(s).ok())
                     } else {
                         None

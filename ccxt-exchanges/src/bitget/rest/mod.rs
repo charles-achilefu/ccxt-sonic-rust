@@ -8,9 +8,11 @@ mod market_data;
 mod trading;
 
 use super::{Bitget, BitgetAuth, error};
-use ccxt_core::{Error, Result};
+use ccxt_core::{
+    Error, Result,
+    json::{JsonValue as IngressJsonValue, LegacyJsonValue as OutboundJsonValue},
+};
 use reqwest::header::{HeaderMap, HeaderValue};
-use serde_json::Value;
 use std::collections::HashMap;
 use tracing::debug;
 
@@ -75,7 +77,7 @@ impl Bitget {
         method: &str,
         path: &str,
         params: Option<&HashMap<String, String>>,
-    ) -> Result<Value> {
+    ) -> Result<IngressJsonValue> {
         let urls = self.urls();
         let mut url = format!("{}{}", urls.rest, path);
 
@@ -92,8 +94,13 @@ impl Bitget {
         debug!("Bitget public request: {} {}", method, url);
 
         let response = match method.to_uppercase().as_str() {
-            "GET" => self.base().http_client.get(&url, None).await?,
-            "POST" => self.base().http_client.post(&url, None, None).await?,
+            "GET" => self.base().http_client.get_native(&url, None).await?,
+            "POST" => {
+                self.base()
+                    .http_client
+                    .post_native(&url, None, None)
+                    .await?
+            }
             _ => {
                 return Err(Error::invalid_request(format!(
                     "Unsupported HTTP method: {}",
@@ -101,6 +108,8 @@ impl Bitget {
                 )));
             }
         };
+
+        let response = response.into_json()?;
 
         if error::is_error_response(&response) {
             return Err(error::parse_error(&response));
@@ -121,8 +130,8 @@ impl Bitget {
         method: &str,
         path: &str,
         params: Option<&HashMap<String, String>>,
-        body: Option<&Value>,
-    ) -> Result<Value> {
+        body: Option<&OutboundJsonValue>,
+    ) -> Result<IngressJsonValue> {
         self.check_required_credentials()?;
 
         let auth = self.get_auth()?;
@@ -164,18 +173,23 @@ impl Bitget {
         debug!("Bitget private request: {} {}", method, url);
 
         let response = match method.to_uppercase().as_str() {
-            "GET" => self.base().http_client.get(&url, Some(headers)).await?,
+            "GET" => {
+                self.base()
+                    .http_client
+                    .get_native(&url, Some(headers))
+                    .await?
+            }
             "POST" => {
                 let body_value = body.cloned();
                 self.base()
                     .http_client
-                    .post(&url, Some(headers), body_value)
+                    .post_native(&url, Some(headers), body_value)
                     .await?
             }
             "DELETE" => {
                 self.base()
                     .http_client
-                    .delete(&url, Some(headers), None)
+                    .delete_native(&url, Some(headers), None)
                     .await?
             }
             _ => {
@@ -185,6 +199,8 @@ impl Bitget {
                 )));
             }
         };
+
+        let response = response.into_json()?;
 
         if error::is_error_response(&response) {
             return Err(error::parse_error(&response));

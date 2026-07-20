@@ -6,6 +6,7 @@
 
 use ccxt_core::{
     error::Result,
+    json::JsonValue as IngressJsonValue,
     ws_client::{WsClient, WsConfig, WsConnectionState},
 };
 use serde_json::{Value, json};
@@ -117,7 +118,7 @@ impl HyperLiquidWs {
     }
 
     /// Receives the next message from the WebSocket.
-    pub async fn receive(&self) -> Option<Value> {
+    pub async fn receive(&self) -> Option<IngressJsonValue> {
         self.client.receive().await
     }
 

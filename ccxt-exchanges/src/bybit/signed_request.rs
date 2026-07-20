@@ -40,9 +40,9 @@
 //! ```
 
 use super::Bybit;
+use ccxt_core::json::{JsonValue as IngressJsonValue, LegacyJsonValue as OutboundJsonValue};
 use ccxt_core::{Error, ParseError, Result};
 use reqwest::header::{HeaderMap, HeaderValue};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// HTTP request methods supported by the signed request builder.
@@ -97,7 +97,7 @@ pub struct BybitSignedRequestBuilder<'a> {
     /// Request parameters to be signed
     params: BTreeMap<String, String>,
     /// Request body for POST/DELETE requests
-    body: Option<Value>,
+    body: Option<OutboundJsonValue>,
     /// API endpoint path
     endpoint: String,
     /// HTTP method for the request
@@ -279,7 +279,7 @@ impl<'a> BybitSignedRequestBuilder<'a> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn body(mut self, body: Value) -> Self {
+    pub fn body(mut self, body: OutboundJsonValue) -> Self {
         self.body = Some(body);
         self
     }
@@ -325,7 +325,7 @@ impl<'a> BybitSignedRequestBuilder<'a> {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn execute(self) -> Result<Value> {
+    pub async fn execute(self) -> Result<IngressJsonValue> {
         // Step 1: Validate credentials
         self.bybit.check_required_credentials()?;
 
@@ -376,7 +376,12 @@ impl<'a> BybitSignedRequestBuilder<'a> {
                 } else {
                     format!("{}?{}", full_url, query_string)
                 };
-                self.bybit.base().http_client.get(&url, Some(headers)).await
+                self.bybit
+                    .base()
+                    .http_client
+                    .get_native(&url, Some(headers))
+                    .await?
+                    .into_json()
             }
             HttpMethod::Post => {
                 // Use explicit body if provided, otherwise use params as JSON
@@ -393,8 +398,9 @@ impl<'a> BybitSignedRequestBuilder<'a> {
                 self.bybit
                     .base()
                     .http_client
-                    .post(&full_url, Some(headers), Some(body))
-                    .await
+                    .post_native(&full_url, Some(headers), Some(body))
+                    .await?
+                    .into_json()
             }
             HttpMethod::Delete => {
                 // Use explicit body if provided, otherwise use params as JSON
@@ -411,8 +417,9 @@ impl<'a> BybitSignedRequestBuilder<'a> {
                 self.bybit
                     .base()
                     .http_client
-                    .delete(&full_url, Some(headers), Some(body))
-                    .await
+                    .delete_native(&full_url, Some(headers), Some(body))
+                    .await?
+                    .into_json()
             }
         }
     }

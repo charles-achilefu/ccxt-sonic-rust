@@ -5,6 +5,7 @@ use ccxt_core::{
     Error, ParseError, Result,
     types::{Amount, Order, OrderRequest, OrderSide, OrderType, Price, TimeInForce},
 };
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use tracing::warn;
 
 impl Bitget {

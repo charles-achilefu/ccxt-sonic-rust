@@ -1,6 +1,7 @@
 use crate::error::{Error, Result};
+use crate::http_client::HttpResponse;
+use crate::json::LegacyJsonValue;
 use reqwest::{Method, header::HeaderMap};
-use serde_json::Value;
 use tracing::{debug, error, instrument, warn};
 
 use super::builder::HttpClient;
@@ -21,7 +22,7 @@ impl HttpClient {
     ///
     /// # Returns
     ///
-    /// Returns the response body as a JSON `Value`.
+    /// Returns a native response whose JSON body uses the canonical Sonic DOM.
     ///
     /// # Errors
     ///
@@ -35,13 +36,13 @@ impl HttpClient {
         skip(self, headers, body),
         fields(method = %method, url = %url, timeout_ms = %self.config().timeout.as_millis())
     )]
-    pub async fn fetch(
+    pub async fn fetch_native(
         &self,
         url: &str,
         method: Method,
         headers: Option<HeaderMap>,
-        body: Option<Value>,
-    ) -> Result<Value> {
+        body: Option<LegacyJsonValue>,
+    ) -> Result<HttpResponse> {
         if let Some(cb) = self.circuit_breaker() {
             cb.allow_request()?;
         }
@@ -93,6 +94,20 @@ impl HttpClient {
         result
     }
 
+    /// Executes an HTTP request and converts its response at the legacy boundary.
+    pub async fn fetch(
+        &self,
+        url: &str,
+        method: Method,
+        headers: Option<HeaderMap>,
+        body: Option<LegacyJsonValue>,
+    ) -> Result<LegacyJsonValue> {
+        let include_response_headers = self.config().return_response_headers;
+        self.fetch_native(url, method, headers, body)
+            .await?
+            .into_legacy_value(include_response_headers)
+    }
+
     #[instrument(
         name = "http_fetch_once",
         skip(self, headers, body),
@@ -103,8 +118,8 @@ impl HttpClient {
         url: &str,
         method: Method,
         headers: Option<HeaderMap>,
-        body: Option<Value>,
-    ) -> Result<Value> {
+        body: Option<LegacyJsonValue>,
+    ) -> Result<HttpResponse> {
         let mut request = self.client().request(method.clone(), url);
 
         if let Some(headers) = headers {
@@ -148,6 +163,45 @@ impl HttpClient {
         self.process_response_with_limit(response, url).await
     }
 
+    /// Executes a GET request and retains the canonical Sonic response DOM.
+    #[instrument(name = "http_get_native", skip(self, headers), fields(url = %url))]
+    pub async fn get_native(&self, url: &str, headers: Option<HeaderMap>) -> Result<HttpResponse> {
+        self.fetch_native(url, Method::GET, headers, None).await
+    }
+
+    /// Executes a POST request and retains the canonical Sonic response DOM.
+    #[instrument(name = "http_post_native", skip(self, headers, body), fields(url = %url))]
+    pub async fn post_native(
+        &self,
+        url: &str,
+        headers: Option<HeaderMap>,
+        body: Option<LegacyJsonValue>,
+    ) -> Result<HttpResponse> {
+        self.fetch_native(url, Method::POST, headers, body).await
+    }
+
+    /// Executes a PUT request and retains the canonical Sonic response DOM.
+    #[instrument(name = "http_put_native", skip(self, headers, body), fields(url = %url))]
+    pub async fn put_native(
+        &self,
+        url: &str,
+        headers: Option<HeaderMap>,
+        body: Option<LegacyJsonValue>,
+    ) -> Result<HttpResponse> {
+        self.fetch_native(url, Method::PUT, headers, body).await
+    }
+
+    /// Executes a DELETE request and retains the canonical Sonic response DOM.
+    #[instrument(name = "http_delete_native", skip(self, headers, body), fields(url = %url))]
+    pub async fn delete_native(
+        &self,
+        url: &str,
+        headers: Option<HeaderMap>,
+        body: Option<LegacyJsonValue>,
+    ) -> Result<HttpResponse> {
+        self.fetch_native(url, Method::DELETE, headers, body).await
+    }
+
     /// Executes a GET request.
     ///
     /// # Arguments
@@ -163,7 +217,7 @@ impl HttpClient {
     ///
     /// Returns an error if the request fails.
     #[instrument(name = "http_get", skip(self, headers), fields(url = %url))]
-    pub async fn get(&self, url: &str, headers: Option<HeaderMap>) -> Result<Value> {
+    pub async fn get(&self, url: &str, headers: Option<HeaderMap>) -> Result<LegacyJsonValue> {
         self.fetch(url, Method::GET, headers, None).await
     }
 
@@ -187,8 +241,8 @@ impl HttpClient {
         &self,
         url: &str,
         headers: Option<HeaderMap>,
-        body: Option<Value>,
-    ) -> Result<Value> {
+        body: Option<LegacyJsonValue>,
+    ) -> Result<LegacyJsonValue> {
         self.fetch(url, Method::POST, headers, body).await
     }
 
@@ -212,8 +266,8 @@ impl HttpClient {
         &self,
         url: &str,
         headers: Option<HeaderMap>,
-        body: Option<Value>,
-    ) -> Result<Value> {
+        body: Option<LegacyJsonValue>,
+    ) -> Result<LegacyJsonValue> {
         self.fetch(url, Method::PUT, headers, body).await
     }
 
@@ -237,8 +291,8 @@ impl HttpClient {
         &self,
         url: &str,
         headers: Option<HeaderMap>,
-        body: Option<Value>,
-    ) -> Result<Value> {
+        body: Option<LegacyJsonValue>,
+    ) -> Result<LegacyJsonValue> {
         self.fetch(url, Method::DELETE, headers, body).await
     }
 }

@@ -1,9 +1,10 @@
 //! Margin operations for Binance futures.
 
 use super::super::super::{Binance, signed_request::HttpMethod};
-use ccxt_core::{Error, ParseError, Result, types::MarketType};
+use ccxt_core::{Error, ParseError, Result, json, types::MarketType};
 use rust_decimal::Decimal;
 use serde_json::Value;
+use sonic_rs::JsonValueTrait;
 use std::collections::{BTreeMap, HashMap};
 
 impl Binance {
@@ -57,12 +58,13 @@ impl Binance {
 
         let response = builder.execute().await?;
 
-        let result: HashMap<String, Value> = serde_json::from_value(response).map_err(|e| {
-            Error::from(ParseError::invalid_format(
-                "data",
-                format!("Failed to parse response: {}", e),
-            ))
-        })?;
+        let result: HashMap<String, Value> = serde_json::from_value(json::to_legacy(&response)?)
+            .map_err(|e| {
+                Error::from(ParseError::invalid_format(
+                    "data",
+                    format!("Failed to parse response: {}", e),
+                ))
+            })?;
 
         Ok(result)
     }
@@ -88,7 +90,7 @@ impl Binance {
             .merge_json_params(params);
 
         let data = builder.execute().await?;
-        Ok(data)
+        json::to_legacy(&data)
     }
 
     /// Fetch current position mode.
@@ -150,6 +152,6 @@ impl Binance {
             .merge_json_params(params);
 
         let data = builder.execute().await?;
-        Ok(data)
+        json::to_legacy(&data)
     }
 }

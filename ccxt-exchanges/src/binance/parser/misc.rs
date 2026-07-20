@@ -1,6 +1,7 @@
 #![allow(dead_code, clippy::unnecessary_wraps)]
 
 use super::{parse_decimal, value_to_hashmap};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -12,7 +13,7 @@ use ccxt_core::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, FromStr, ToPrimitive};
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Parse server time data from Binance API.
 pub fn parse_server_time(data: &Value) -> Result<ccxt_core::types::ServerTime> {
@@ -161,7 +162,7 @@ pub fn parse_stats_24hr(data: &Value) -> Result<ccxt_core::types::Stats24hr> {
         first_id,
         last_id,
         count,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -224,7 +225,7 @@ pub fn parse_account_config(data: &Value) -> Result<AccountConfig> {
     let update_time = data["updateTime"].as_i64().unwrap_or(0);
 
     Ok(AccountConfig {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         multi_assets_margin,
         fee_tier,
         can_trade,
@@ -247,7 +248,7 @@ pub fn parse_commission_rate(data: &Value, market: &Market) -> Result<Commission
         .unwrap_or(0.0);
 
     Ok(CommissionRate {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         symbol: market.symbol.clone(),
         maker_commission_rate,
         taker_commission_rate,
@@ -274,7 +275,7 @@ pub fn parse_open_interest(data: &Value, market: &Market) -> Result<OpenInterest
     let open_interest_value = open_interest * contract_size;
 
     Ok(OpenInterest {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         symbol: market.symbol.clone(),
         open_interest,
         open_interest_value,
@@ -314,7 +315,7 @@ pub fn parse_open_interest_history(
             .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
 
         result.push(OpenInterestHistory {
-            info: Some(item.clone()),
+            info: Some(ccxt_core::json::to_legacy(item)?),
             symbol: market.symbol.clone(),
             sum_open_interest,
             sum_open_interest_value,
@@ -365,7 +366,7 @@ pub fn parse_max_leverage(data: &Value, market: &Market) -> Result<MaxLeverage> 
         .unwrap_or(0.0);
 
     Ok(MaxLeverage {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         symbol: market.symbol.clone(),
         max_leverage,
         notional,
@@ -388,7 +389,7 @@ pub fn parse_index_price(data: &Value, market: &Market) -> Result<IndexPrice> {
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
 
     Ok(IndexPrice {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         symbol: market.symbol.clone(),
         index_price,
         timestamp,
@@ -440,7 +441,7 @@ pub fn parse_premium_index(data: &Value, market: &Market) -> Result<PremiumIndex
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
 
     Ok(PremiumIndex {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         symbol: market.symbol.clone(),
         mark_price,
         index_price,
@@ -484,7 +485,7 @@ pub fn parse_liquidation(data: &Value, market: &Market) -> Result<Liquidation> {
         .unwrap_or(price);
 
     Ok(Liquidation {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         symbol: market.symbol.clone(),
         side,
         order_type,
@@ -656,6 +657,6 @@ pub fn parse_ledger_entry(data: &Value) -> Result<LedgerEntry> {
         after: None,
         status: None,
         fee: None,
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
     })
 }

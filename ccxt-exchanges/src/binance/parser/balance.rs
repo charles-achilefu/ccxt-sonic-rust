@@ -1,4 +1,5 @@
 use super::{parse_decimal, value_to_hashmap};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -6,7 +7,7 @@ use ccxt_core::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 
 /// Parse balance data from Binance account info.
@@ -37,7 +38,7 @@ pub fn parse_balance(data: &Value) -> Result<Balance> {
 
     Ok(Balance {
         balances,
-        info: value_to_hashmap(data),
+        info: value_to_hashmap(data)?,
     })
 }
 
@@ -160,15 +161,15 @@ pub fn parse_balance_with_type(data: &Value, account_type: &str) -> Result<Balan
             }
         }
         "linear" | "future" | "inverse" | "delivery" => {
-            let assets = if let Some(arr) = data.as_array() {
-                arr.clone()
+            let assets: Vec<_> = if let Some(arr) = data.as_array() {
+                arr.iter().collect()
             } else if let Some(arr) = data["assets"].as_array() {
-                arr.clone()
+                arr.iter().collect()
             } else {
                 vec![]
             };
 
-            for item in &assets {
+            for item in assets {
                 if let Some(asset) = item["asset"].as_str() {
                     let available_balance =
                         if let Some(balance_str) = item["availableBalance"].as_str() {
@@ -263,15 +264,15 @@ pub fn parse_balance_with_type(data: &Value, account_type: &str) -> Result<Balan
             }
         }
         "portfolio" => {
-            let assets = if let Some(arr) = data.as_array() {
-                arr.clone()
+            let assets: Vec<_> = if let Some(arr) = data.as_array() {
+                arr.iter().collect()
             } else if data.is_object() {
-                vec![data.clone()]
+                vec![data]
             } else {
                 vec![]
             };
 
-            for item in &assets {
+            for item in assets {
                 if let Some(asset) = item["asset"].as_str() {
                     let total_wallet_balance =
                         if let Some(balance_str) = item["totalWalletBalance"].as_str() {
@@ -316,12 +317,7 @@ pub fn parse_balance_with_type(data: &Value, account_type: &str) -> Result<Balan
         }
     }
 
-    let mut info_map = HashMap::new();
-    if let Some(obj) = data.as_object() {
-        for (k, v) in obj {
-            info_map.insert(k.clone(), v.clone());
-        }
-    }
+    let info_map = ccxt_core::parser_utils::native_value_to_hashmap(data)?;
 
     Ok(Balance {
         balances,

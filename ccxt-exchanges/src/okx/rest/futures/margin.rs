@@ -2,6 +2,7 @@
 
 use super::super::super::{Okx, signed_request::HttpMethod};
 use ccxt_core::{Error, Result};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 impl Okx {
     /// Set margin mode (cross or isolated) for a symbol.

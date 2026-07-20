@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use super::{parse_decimal, parse_f64};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -8,7 +9,7 @@ use ccxt_core::{
         FeeFundingRate, FeeFundingRateHistory, FundingFee, FundingHistory, Market, NextFundingRate,
     },
 };
-use serde_json::Value;
+use sonic_rs::JsonValueTrait;
 
 /// Parse funding rate data from Binance futures API.
 pub fn parse_funding_rate(data: &Value, market: Option<&Market>) -> Result<FeeFundingRate> {
@@ -32,7 +33,7 @@ pub fn parse_funding_rate(data: &Value, market: Option<&Market>) -> Result<FeeFu
     let funding_timestamp = next_funding_time.or_else(|| data["fundingTime"].as_i64());
 
     Ok(FeeFundingRate {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         symbol,
         mark_price,
         index_price,
@@ -72,7 +73,7 @@ pub fn parse_funding_rate_history(
     let funding_time = data["fundingTime"].as_i64();
 
     Ok(FeeFundingRateHistory {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         symbol,
         funding_rate,
         funding_timestamp: funding_time,
@@ -105,7 +106,7 @@ pub fn parse_funding_history(data: &Value, market: Option<&Market>) -> Result<Fu
     let timestamp = data["time"].as_i64();
 
     Ok(FundingHistory {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         id,
         symbol,
         code,
@@ -150,7 +151,7 @@ pub fn parse_funding_fee(data: &Value, market: Option<&Market>) -> Result<Fundin
     );
 
     Ok(FundingFee {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         symbol,
         income,
         asset,
@@ -187,7 +188,7 @@ pub fn parse_next_funding_rate(data: &Value, market: &Market) -> Result<NextFund
     );
 
     Ok(NextFundingRate {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         symbol,
         mark_price,
         index_price,

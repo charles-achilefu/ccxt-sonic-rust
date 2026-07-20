@@ -11,6 +11,7 @@ use ccxt_core::{
     types::{Amount, EndpointType, Order, OrderRequest, OrderSide, OrderType, Price, TimeInForce},
 };
 use rust_decimal::Decimal;
+use sonic_rs::JsonContainerTrait;
 use std::collections::{BTreeMap, HashMap};
 use tracing::warn;
 

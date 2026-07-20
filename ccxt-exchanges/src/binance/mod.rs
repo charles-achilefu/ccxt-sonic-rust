@@ -5,7 +5,7 @@
 use ccxt_core::types::EndpointType;
 use ccxt_core::types::MarketType;
 use ccxt_core::types::default_type::{DefaultSubType, DefaultType};
-use ccxt_core::{BaseExchange, ExchangeConfig, Result};
+use ccxt_core::{BaseExchange, ExchangeConfig, Result, json::JsonValue};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -722,7 +722,7 @@ impl Binance {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn check_response(&self, response: serde_json::Value) -> Result<serde_json::Value> {
+    pub fn check_response(&self, response: JsonValue) -> Result<JsonValue> {
         if let Some(api_error) = BinanceApiError::from_json(&response) {
             return Err(api_error.into());
         }
@@ -740,23 +740,22 @@ impl Binance {
         &self,
         url: &str,
         headers: Option<reqwest::header::HeaderMap>,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<JsonValue> {
         // Apply rate limiting before making the request
         if let Some(wait) = self.rate_limiter().wait_duration() {
             tokio::time::sleep(wait).await;
         }
 
-        let data = self.base().http_client.get(url, headers).await?;
+        let response = self.base().http_client.get_native(url, headers).await?;
 
         // Update rate limiter from response headers
-        if let Some(resp_headers) = data.get("responseHeaders") {
-            let rate_info = rate_limiter::RateLimitInfo::from_headers(resp_headers);
-            if rate_info.has_data() {
-                self.rate_limiter().update(rate_info);
-            }
+        let rate_info = rate_limiter::RateLimitInfo::from_header_map(&response.headers);
+        if rate_info.has_data() {
+            self.rate_limiter().update(rate_info);
         }
 
         // Check for API errors in response body
+        let data = response.into_json()?;
         self.check_response(data)
     }
 }
@@ -1560,7 +1559,7 @@ mod tests {
         let binance = Binance::new(config).unwrap();
 
         // Valid response without error
-        let response = serde_json::json!({
+        let response = sonic_rs::json!({
             "symbol": "BTCUSDT",
             "price": "50000.00"
         });
@@ -1576,7 +1575,7 @@ mod tests {
         let binance = Binance::new(config).unwrap();
 
         // Response with Binance API error
-        let response = serde_json::json!({
+        let response = sonic_rs::json!({
             "code": -1121,
             "msg": "Invalid symbol."
         });
@@ -1593,7 +1592,7 @@ mod tests {
         let binance = Binance::new(config).unwrap();
 
         // Response with rate limit error
-        let response = serde_json::json!({
+        let response = sonic_rs::json!({
             "code": -1003,
             "msg": "Too many requests; please use the websocket for live updates."
         });
@@ -1610,7 +1609,7 @@ mod tests {
         let binance = Binance::new(config).unwrap();
 
         // Response with authentication error
-        let response = serde_json::json!({
+        let response = sonic_rs::json!({
             "code": -2015,
             "msg": "Invalid API-key, IP, or permissions for action."
         });
@@ -1627,7 +1626,7 @@ mod tests {
         let binance = Binance::new(config).unwrap();
 
         // Array response (common for list endpoints)
-        let response = serde_json::json!([
+        let response = sonic_rs::json!([
             {"symbol": "BTCUSDT", "price": "50000.00"},
             {"symbol": "ETHUSDT", "price": "3000.00"}
         ]);

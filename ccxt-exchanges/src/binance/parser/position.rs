@@ -1,11 +1,12 @@
 use super::{parse_decimal, parse_f64};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
     types::{Leverage, LeverageTier, MarginType, Market, Position},
 };
 use rust_decimal::Decimal;
-use serde_json::Value;
+use sonic_rs::JsonValueTrait;
 
 /// Parse position data from Binance futures position risk.
 pub fn parse_position(data: &Value, market: Option<&Market>) -> Result<Position> {
@@ -66,7 +67,7 @@ pub fn parse_position(data: &Value, market: Option<&Market>) -> Result<Position>
     let update_time = data["updateTime"].as_i64();
 
     Ok(Position {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         id: None,
         symbol,
         side,
@@ -101,36 +102,32 @@ pub fn parse_position(data: &Value, market: Option<&Market>) -> Result<Position>
 
 /// Parse leverage information from Binance futures API.
 pub fn parse_leverage(data: &Value, _market: Option<&Market>) -> Result<Leverage> {
-    let market_id = data
-        .get("symbol")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+    let market_id = data.get("symbol").and_then(Value::as_str).unwrap_or("");
 
-    let margin_mode =
-        if let Some(isolated) = data.get("isolated").and_then(serde_json::Value::as_bool) {
-            Some(if isolated {
-                MarginType::Isolated
-            } else {
-                MarginType::Cross
-            })
+    let margin_mode = if let Some(isolated) = data.get("isolated").and_then(Value::as_bool) {
+        Some(if isolated {
+            MarginType::Isolated
         } else {
-            data.get("marginType")
-                .and_then(serde_json::Value::as_str)
-                .map(|margin_type| {
-                    if margin_type == "crossed" {
-                        MarginType::Cross
-                    } else {
-                        MarginType::Isolated
-                    }
-                })
-        };
+            MarginType::Cross
+        })
+    } else {
+        data.get("marginType")
+            .and_then(Value::as_str)
+            .map(|margin_type| {
+                if margin_type == "crossed" {
+                    MarginType::Cross
+                } else {
+                    MarginType::Isolated
+                }
+            })
+    };
 
     let side = data
         .get("positionSide")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .map(str::to_lowercase);
 
-    let leverage_value = data.get("leverage").and_then(serde_json::Value::as_i64);
+    let leverage_value = data.get("leverage").and_then(Value::as_i64);
 
     let (long_leverage, short_leverage) = match side.as_deref() {
         None | Some("both") => (leverage_value, leverage_value),
@@ -140,7 +137,7 @@ pub fn parse_leverage(data: &Value, _market: Option<&Market>) -> Result<Leverage
     };
 
     Ok(Leverage {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         symbol: market_id.to_string(),
         margin_mode,
         long_leverage,
@@ -175,7 +172,7 @@ pub fn parse_leverage_tier(data: &Value, market: &Market) -> Result<LeverageTier
         .unwrap_or(1) as i32;
 
     Ok(LeverageTier {
-        info: data.clone(),
+        info: ccxt_core::json::to_legacy(data)?,
         tier,
         symbol: market.symbol.clone(),
         currency: market.quote.clone(),

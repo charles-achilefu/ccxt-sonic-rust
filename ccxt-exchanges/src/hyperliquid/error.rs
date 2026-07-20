@@ -2,8 +2,8 @@
 //!
 //! Provides error types and parsing for HyperLiquid API responses.
 
-use ccxt_core::Error;
-use serde_json::Value;
+use ccxt_core::{Error, json::JsonValue as Value};
+use sonic_rs::JsonValueTrait;
 
 /// HyperLiquid-specific error codes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +197,7 @@ fn map_error_message(message: &str) -> HyperLiquidErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use sonic_rs::json;
 
     #[test]
     fn test_is_error_response_with_error_field() {

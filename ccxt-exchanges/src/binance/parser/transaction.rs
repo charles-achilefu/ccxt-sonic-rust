@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::{
     Result,
     error::{Error, ParseError},
@@ -9,7 +10,7 @@ use ccxt_core::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 /// Check if a currency is a fiat currency.
 pub fn is_fiat_currency(currency: &str) -> bool {
@@ -157,7 +158,7 @@ pub fn parse_transaction(
         .map(ToString::to_string);
 
     Ok(Transaction {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         id,
         txid,
         timestamp,
@@ -234,7 +235,7 @@ pub fn parse_transfer(data: &Value) -> Result<Transfer> {
         from_account,
         to_account,
         status,
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
     })
 }
 
@@ -274,7 +275,7 @@ pub fn parse_deposit_address(data: &Value) -> Result<ccxt_core::types::DepositAd
         .map(ToString::to_string);
 
     Ok(DepositAddress {
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
         currency,
         network,
         address,
@@ -329,7 +330,7 @@ pub fn parse_deposit_withdraw_fee(data: &Value) -> Result<ccxt_core::types::Depo
         deposit_enable,
         withdraw_enable,
         networks,
-        info: Some(data.clone()),
+        info: Some(ccxt_core::json::to_legacy(data)?),
     })
 }
 

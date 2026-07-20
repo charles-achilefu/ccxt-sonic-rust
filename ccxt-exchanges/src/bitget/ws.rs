@@ -7,6 +7,7 @@
 use crate::bitget::auth::BitgetAuth;
 use crate::bitget::parser::{parse_orderbook, parse_ticker, parse_trade};
 use ccxt_core::error::{Error, Result};
+use ccxt_core::json::JsonValue as Value;
 use ccxt_core::types::{
     Balance, BalanceEntry, Fee, Market, Order, OrderBook, OrderSide, OrderStatus, OrderType,
     Ticker, Trade,
@@ -17,7 +18,7 @@ use ccxt_core::ws_exchange::MessageStream;
 use futures::Stream;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1399,7 +1400,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_snapshot() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1433,7 +1434,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_with_market() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1465,7 +1466,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1483,7 +1484,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_ticker_empty_data_array() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1504,7 +1505,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_snapshot() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1547,7 +1548,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_update() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "update",
                 "arg": {
@@ -1577,7 +1578,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1595,7 +1596,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_orderbook_empty_sides() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1621,7 +1622,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade_single() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1654,7 +1655,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trades_multiple() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1696,7 +1697,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade_sell_side() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1722,7 +1723,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trade_missing_data() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1740,7 +1741,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_trades_empty_array() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1761,7 +1762,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_true() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1779,7 +1780,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_wrong_symbol() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1797,7 +1798,7 @@ mod tests {
 
     #[test]
     fn test_is_ticker_message_wrong_channel() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "action": "snapshot",
                 "arg": {
@@ -1815,7 +1816,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_books5() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {
                     "instType": "SPOT",
@@ -1831,7 +1832,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_books15() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {
                     "instType": "SPOT",
@@ -1847,7 +1848,7 @@ mod tests {
 
     #[test]
     fn test_is_orderbook_message_books() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {
                     "instType": "SPOT",
@@ -1863,7 +1864,7 @@ mod tests {
 
     #[test]
     fn test_is_trade_message_true() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {
                     "instType": "SPOT",
@@ -1879,7 +1880,7 @@ mod tests {
 
     #[test]
     fn test_is_trade_message_wrong_channel() {
-        let msg = serde_json::from_str(
+        let msg = sonic_rs::from_str(
             r#"{
                 "arg": {
                     "instType": "SPOT",
@@ -1921,7 +1922,7 @@ mod tests {
 
     #[test]
     fn test_is_account_message_true() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "account", "coin": "default"},
                 "data": [{}]
@@ -1933,7 +1934,7 @@ mod tests {
 
     #[test]
     fn test_is_account_message_wrong_channel() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "orders"},
                 "data": [{}]
@@ -1945,7 +1946,7 @@ mod tests {
 
     #[test]
     fn test_is_orders_message_true() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "orders", "instId": "default"},
                 "data": [{}]
@@ -1957,7 +1958,7 @@ mod tests {
 
     #[test]
     fn test_is_orders_message_wrong_channel() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "account"},
                 "data": [{}]
@@ -1971,7 +1972,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_balance_single_coin() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "account", "coin": "default"},
                 "data": [{
@@ -1995,7 +1996,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_balance_multiple_coins() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "account"},
                 "data": [
@@ -2020,7 +2021,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_balance_missing_data() {
-        let msg: Value = serde_json::from_str(
+        let msg: Value = sonic_rs::from_str(
             r#"{
                 "arg": {"instType": "SPOT", "channel": "account"}
             }"#,
@@ -2035,7 +2036,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_order_limit_buy() {
-        let data: Value = serde_json::from_str(
+        let data: Value = sonic_rs::from_str(
             r#"{
                 "instId": "BTCUSDT",
                 "ordId": "123456789",
@@ -2073,7 +2074,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_order_market_sell() {
-        let data: Value = serde_json::from_str(
+        let data: Value = sonic_rs::from_str(
             r#"{
                 "instId": "ETHUSDT",
                 "ordId": "987654321",
@@ -2100,7 +2101,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_order_cancelled() {
-        let data: Value = serde_json::from_str(
+        let data: Value = sonic_rs::from_str(
             r#"{
                 "instId": "BTCUSDT",
                 "ordId": "111222333",
@@ -2122,7 +2123,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_my_trade_basic() {
-        let data: Value = serde_json::from_str(
+        let data: Value = sonic_rs::from_str(
             r#"{
                 "instId": "BTCUSDT",
                 "ordId": "123456789",
@@ -2154,7 +2155,7 @@ mod tests {
 
     #[test]
     fn test_parse_ws_my_trade_sell() {
-        let data: Value = serde_json::from_str(
+        let data: Value = sonic_rs::from_str(
             r#"{
                 "instId": "ETHUSDT",
                 "ordId": "987654321",
@@ -2179,7 +2180,7 @@ mod tests {
     #[test]
     fn test_parse_ws_my_trade_fallback_fields() {
         // Test fallback field names (price instead of fillPx, etc.)
-        let data: Value = serde_json::from_str(
+        let data: Value = sonic_rs::from_str(
             r#"{
                 "instId": "BTCUSDT",
                 "ordId": "111222333",

@@ -12,6 +12,7 @@ use ccxt_core::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
+use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
