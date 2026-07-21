@@ -27,6 +27,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 
 const SAMPLE_CAPACITY: usize = 4096;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Feed {
@@ -230,8 +231,12 @@ async fn run_ui(
 async fn websocket_loop(url: String, state: Arc<Mutex<AppState>>, cancel: CancellationToken) {
     loop {
         set_status(&state, "connecting");
-        match connect_async(&url).await {
-            Ok((mut socket, _)) => {
+        let connection = tokio::select! {
+            _ = cancel.cancelled() => return,
+            result = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(&url)) => result,
+        };
+        match connection {
+            Ok(Ok((mut socket, _))) => {
                 set_status(&state, "connected");
                 loop {
                     tokio::select! {
@@ -255,7 +260,11 @@ async fn websocket_loop(url: String, state: Arc<Mutex<AppState>>, cancel: Cancel
                     }
                 }
             }
-            Err(error) => set_status(&state, &format!("connect error: {error}")),
+            Ok(Err(error)) => set_status(&state, &format!("connect error: {error}")),
+            Err(_) => set_status(
+                &state,
+                &format!("connect timeout after {}s", CONNECT_TIMEOUT.as_secs()),
+            ),
         }
 
         if cancel.is_cancelled() {
