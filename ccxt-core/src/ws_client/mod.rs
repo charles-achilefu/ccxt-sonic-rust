@@ -6,6 +6,7 @@
 mod config;
 mod error;
 mod event;
+mod inbound_queue;
 mod message;
 mod reconnect;
 mod state;
@@ -18,10 +19,13 @@ pub use config::{
 };
 pub use error::{WsError, WsErrorKind};
 pub use event::{WsEvent, WsEventCallback};
+pub use inbound_queue::{BoundedInboundQueue, InboundReceiver, PushOutcome};
 pub use message::WsMessage;
 pub use reconnect::AutoReconnectCoordinator;
 pub use state::{WsConnectionState, WsStats, WsStatsSnapshot};
-pub use subscription::{Subscription, SubscriptionManager};
+pub use subscription::{
+    Subscription, SubscriptionDiagnostic, SubscriptionManager, SubscriptionStatus,
+};
 
 use crate::error::{Error, Result};
 use crate::json::{JsonValue, LegacyJsonValue};
@@ -29,9 +33,9 @@ use derive_more::Debug;
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{Mutex, RwLock, mpsc, watch};
 use tokio::time::{Duration, interval};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
@@ -47,6 +51,8 @@ type WsWriter = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
 // Preserve serde_json's effective default recursion ceiling while protecting
 // sonic-rs from deeply nested inputs on the WebSocket runtime thread.
 const MAX_INGRESS_JSON_DEPTH: usize = 127;
+const INBOUND_STALL_TIMEOUT: Duration = Duration::from_millis(25);
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, thiserror::Error)]
 /// Error returned when an inbound WebSocket JSON frame is rejected.
@@ -67,16 +73,21 @@ pub enum IngressJsonError {
 /// trading scenarios. When the message channel is full, the configured
 /// `BackpressureStrategy` determines how to handle new messages:
 ///
-/// - `DropOldest`: Removes the oldest message to make room (default)
+/// - `DropOldest`: Removes the oldest message to make room
 /// - `DropNewest`: Discards the incoming message
-/// - `Block`: Waits until space is available (may stall the read loop)
+/// - `Block`: Waits until space is available (default; may stall the read loop)
 #[derive(Debug)]
 pub struct WsClient {
     config: WsConfig,
     state: Arc<AtomicU8>,
+    state_tx: watch::Sender<WsConnectionState>,
+    connection_epoch: Arc<AtomicU64>,
+    connection_id: u64,
     subscription_manager: SubscriptionManager,
-    message_tx: mpsc::Sender<JsonValue>,
-    message_rx: Arc<RwLock<mpsc::Receiver<JsonValue>>>,
+    inbound_queue: Arc<BoundedInboundQueue<JsonValue>>,
+    inbound_receiver_taken: AtomicBool,
+    #[cfg(test)]
+    legacy_receiver: Mutex<Option<InboundReceiver<JsonValue>>>,
     write_tx: Arc<RwLock<Option<mpsc::Sender<Message>>>>,
     pub(crate) reconnect_count: AtomicU32,
     shutdown_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
@@ -88,6 +99,8 @@ pub struct WsClient {
     dropped_messages: Arc<AtomicU32>,
     /// Counter for inbound payloads rejected by the JSON parser.
     ingress_parse_errors: Arc<AtomicU64>,
+    /// Counter for finite ingress stalls caused by a saturated central queue.
+    ingress_saturation_events: Arc<AtomicU64>,
 }
 
 impl WsClient {
@@ -96,15 +109,23 @@ impl WsClient {
     /// The client uses bounded channels for message passing to prevent memory
     /// exhaustion. Channel capacities are configured via `WsConfig`.
     pub fn new(config: WsConfig) -> Self {
-        let (message_tx, message_rx) = mpsc::channel(config.message_channel_capacity);
+        let inbound_queue = Arc::new(BoundedInboundQueue::with_capacity(
+            config.message_channel_capacity.max(1),
+        ));
+        let (state_tx, _) = watch::channel(WsConnectionState::Disconnected);
         let max_subscriptions = config.max_subscriptions;
 
         Self {
             config,
             state: Arc::new(AtomicU8::new(WsConnectionState::Disconnected.as_u8())),
+            state_tx,
+            connection_epoch: Arc::new(AtomicU64::new(0)),
+            connection_id: NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
             subscription_manager: SubscriptionManager::new(max_subscriptions),
-            message_tx,
-            message_rx: Arc::new(RwLock::new(message_rx)),
+            inbound_queue,
+            inbound_receiver_taken: AtomicBool::new(false),
+            #[cfg(test)]
+            legacy_receiver: Mutex::new(None),
             write_tx: Arc::new(RwLock::new(None)),
             reconnect_count: AtomicU32::new(0),
             shutdown_tx: Arc::new(Mutex::new(None)),
@@ -113,6 +134,7 @@ impl WsClient {
             event_callback: Arc::new(Mutex::new(None)),
             dropped_messages: Arc::new(AtomicU32::new(0)),
             ingress_parse_errors: Arc::new(AtomicU64::new(0)),
+            ingress_saturation_events: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -193,6 +215,7 @@ impl WsClient {
                     "WebSocket connection established successfully"
                 );
 
+                self.connection_epoch.fetch_add(1, Ordering::AcqRel);
                 self.set_state(WsConnectionState::Connected);
                 self.reconnect_count.store(0, Ordering::Release);
                 self.stats.record_connected();
@@ -263,6 +286,7 @@ impl WsClient {
                 match result {
                     Ok(Ok((ws_stream, response))) => {
                         info!(status = response.status().as_u16(), "WebSocket connected");
+                        self.connection_epoch.fetch_add(1, Ordering::AcqRel);
                         self.set_state(WsConnectionState::Connected);
                         self.reconnect_count.store(0, Ordering::Release);
                         self.stats.record_connected();
@@ -341,6 +365,8 @@ impl WsClient {
             self.ingress_parse_errors.store(0, Ordering::Relaxed);
             self.stats.reset();
         }
+
+        self.inbound_queue.close();
 
         self.emit_event(WsEvent::Shutdown).await;
         info!("Graceful shutdown completed");
@@ -503,43 +529,159 @@ impl WsClient {
         params: Option<HashMap<String, LegacyJsonValue>>,
     ) -> Result<()> {
         let sub_key = Self::subscription_key(&channel, symbol.as_ref());
-        let subscription = Subscription {
+        let subscribe_message = serde_json::to_value(&WsMessage::Subscribe {
             channel: channel.clone(),
             symbol: symbol.clone(),
             params: params.clone(),
-        };
-
-        self.subscription_manager
-            .try_add(sub_key.clone(), subscription)?;
-
-        if self.state() == WsConnectionState::Connected {
-            self.send_subscribe_message(channel, symbol, params).await?;
-        }
-
-        Ok(())
+        })
+        .map_err(Error::from)?;
+        let unsubscribe_message = serde_json::to_value(&WsMessage::Unsubscribe {
+            channel: channel.clone(),
+            symbol: symbol.clone(),
+        })
+        .map_err(Error::from)?;
+        let subscription = Subscription::raw(
+            channel,
+            symbol,
+            subscribe_message,
+            Some(unsubscribe_message),
+        );
+        self.acquire_subscription_record(sub_key, subscription)
+            .await
     }
 
     /// Unsubscribes from a WebSocket channel.
     #[instrument(name = "ws_unsubscribe", skip(self), fields(channel = %channel))]
     pub async fn unsubscribe(&self, channel: String, symbol: Option<String>) -> Result<()> {
         let sub_key = Self::subscription_key(&channel, symbol.as_ref());
-        self.subscription_manager.remove(&sub_key);
+        self.release_subscription(&sub_key).await
+    }
 
-        if self.state() == WsConnectionState::Connected {
-            self.send_unsubscribe_message(channel, symbol).await?;
+    /// Registers a venue-native subscription frame in the canonical replay registry.
+    pub async fn acquire_raw_subscription(
+        &self,
+        key: String,
+        subscribe_message: LegacyJsonValue,
+        unsubscribe_message: Option<LegacyJsonValue>,
+    ) -> Result<()> {
+        let subscription =
+            Subscription::raw(key.clone(), None, subscribe_message, unsubscribe_message);
+        self.acquire_subscription_record(key, subscription).await
+    }
+
+    async fn acquire_subscription_record(
+        &self,
+        key: String,
+        subscription: Subscription,
+    ) -> Result<()> {
+        let epoch = if self.state() == WsConnectionState::Connected {
+            self.connection_epoch()
+        } else {
+            0
+        };
+        let Some(message) = self
+            .subscription_manager
+            .acquire(key.clone(), subscription, epoch)?
+        else {
+            return Ok(());
+        };
+        let result = self.send_json(&message).await;
+        self.subscription_manager
+            .record_send_result(&key, epoch, result.is_ok());
+        result
+    }
+
+    /// Releases one logical reference and sends unsubscribe only at zero references.
+    pub async fn release_subscription(&self, key: &str) -> Result<()> {
+        let Some(subscription) = self.subscription_manager.release(key) else {
+            return Ok(());
+        };
+        if self.state() == WsConnectionState::Connected
+            && let Some(message) = subscription.unsubscribe_message
+        {
+            self.send_json(&message).await?;
         }
-
         Ok(())
     }
 
-    /// Receives the next available message.
-    pub async fn receive(&self) -> Option<JsonValue> {
-        let mut rx = self.message_rx.write().await;
-        rx.recv().await
+    /// Correlates a subscription acknowledgement with its connection epoch.
+    pub fn acknowledge_subscription(&self, key: &str, epoch: u64, succeeded: bool) -> bool {
+        self.subscription_manager.acknowledge(key, epoch, succeeded)
+    }
+
+    /// Returns stable diagnostics for later UI/operational reporting.
+    pub fn subscription_diagnostics(&self) -> Vec<SubscriptionDiagnostic> {
+        self.subscription_manager.diagnostics()
+    }
+
+    /// Claims the sole inbound receiver for this physical WebSocket.
+    pub(crate) fn take_inbound_receiver(&self) -> Result<InboundReceiver<JsonValue>> {
+        if self
+            .inbound_receiver_taken
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Error::invalid_request(
+                "Inbound WebSocket receiver has already been claimed",
+            ));
+        }
+
+        Ok(InboundReceiver::new(Arc::clone(&self.inbound_queue)))
+    }
+
+    /// Installs the single centralized physical-reader dispatcher.
+    ///
+    /// The raw receiver remains crate-private; exchange crates can only register
+    /// one dispatch callback, and a second dispatcher is rejected by the lease.
+    pub fn spawn_single_reader_dispatch<F, Fut>(
+        &self,
+        mut handler: F,
+    ) -> Result<tokio::task::JoinHandle<()>>
+    where
+        F: FnMut(JsonValue) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut inbound = self.take_inbound_receiver()?;
+        let mut states = self.subscribe_state();
+        Ok(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    state_change = states.changed() => {
+                        if state_change.is_err()
+                            || matches!(
+                                *states.borrow_and_update(),
+                                WsConnectionState::Disconnected | WsConnectionState::Error
+                            )
+                        {
+                            break;
+                        }
+                    }
+                    message = inbound.recv() => match message {
+                        Some(message) => handler(message).await,
+                        None => break,
+                    }
+                }
+            }
+        }))
+    }
+
+    /// Test-only compatibility receiver used to exercise physical ingress.
+    #[cfg(test)]
+    pub(crate) async fn receive(&self) -> Option<JsonValue> {
+        let mut receiver = self.legacy_receiver.lock().await;
+        if receiver.is_none() {
+            *receiver = self.take_inbound_receiver().ok();
+        }
+        match receiver.as_mut() {
+            Some(receiver) => receiver.recv().await,
+            None => None,
+        }
     }
 
     /// Receives the next message and converts it at the legacy/public boundary.
-    pub async fn receive_legacy(&self) -> Result<Option<LegacyJsonValue>> {
+    #[cfg(test)]
+    pub(crate) async fn receive_legacy(&self) -> Result<Option<LegacyJsonValue>> {
         let Some(value) = self.receive().await else {
             return Ok(None);
         };
@@ -553,6 +695,26 @@ impl WsClient {
         WsConnectionState::from_u8(self.state.load(Ordering::Acquire))
     }
 
+    /// Observes connection-state transitions without consuming inbound messages.
+    pub fn subscribe_state(&self) -> watch::Receiver<WsConnectionState> {
+        self.state_tx.subscribe()
+    }
+
+    /// Returns the successful-connection generation, incremented on every connect.
+    pub fn connection_epoch(&self) -> u64 {
+        self.connection_epoch.load(Ordering::Acquire)
+    }
+
+    /// Stable identifier for this physical WebSocket client.
+    pub const fn connection_id(&self) -> u64 {
+        self.connection_id
+    }
+
+    /// Number of times ingress exceeded its finite central-queue stall budget.
+    pub fn ingress_saturation_events(&self) -> u64 {
+        self.ingress_saturation_events.load(Ordering::Relaxed)
+    }
+
     /// Returns a reference to the WebSocket configuration.
     #[inline]
     pub fn config(&self) -> &WsConfig {
@@ -563,6 +725,7 @@ impl WsClient {
     #[inline]
     pub fn set_state(&self, state: WsConnectionState) {
         self.state.store(state.as_u8(), Ordering::Release);
+        self.state_tx.send_replace(state);
     }
 
     /// Checks whether the WebSocket is currently connected.
@@ -681,11 +844,13 @@ impl WsClient {
         *self.shutdown_tx.lock().await = Some(shutdown_tx);
 
         let state = Arc::clone(&self.state);
-        let message_tx = self.message_tx.clone();
+        let state_tx = self.state_tx.clone();
+        let inbound_queue = Arc::clone(&self.inbound_queue);
         let ping_interval_ms = self.config.ping_interval;
         let backpressure_strategy = self.config.backpressure_strategy;
         let dropped_messages = Arc::clone(&self.dropped_messages);
         let ingress_parse_errors = Arc::clone(&self.ingress_parse_errors);
+        let ingress_saturation_events = Arc::clone(&self.ingress_saturation_events);
 
         let write_handle = tokio::spawn(async move {
             let mut write = write;
@@ -715,10 +880,11 @@ impl WsClient {
                         match Self::parse_ingress_json(text.as_bytes()) {
                             Ok(json) => {
                                 Self::send_with_backpressure(
-                                    &message_tx,
+                                    &inbound_queue,
                                     json,
                                     backpressure_strategy,
                                     &dropped_messages,
+                                    &ingress_saturation_events,
                                 )
                                 .await;
                             }
@@ -735,10 +901,11 @@ impl WsClient {
                         match Self::parse_ingress_json(data.as_ref()) {
                             Ok(json) => {
                                 Self::send_with_backpressure(
-                                    &message_tx,
+                                    &inbound_queue,
                                     json,
                                     backpressure_strategy,
                                     &dropped_messages,
+                                    &ingress_saturation_events,
                                 )
                                 .await;
                             }
@@ -754,12 +921,15 @@ impl WsClient {
                         ws_stats.record_pong();
                     }
                     Ok(Message::Close(_)) => {
-                        state_clone
-                            .store(WsConnectionState::Disconnected.as_u8(), Ordering::Release);
+                        Self::set_shared_state(
+                            &state_clone,
+                            &state_tx,
+                            WsConnectionState::Disconnected,
+                        );
                         break;
                     }
                     Err(_) => {
-                        state_clone.store(WsConnectionState::Error.as_u8(), Ordering::Release);
+                        Self::set_shared_state(&state_clone, &state_tx, WsConnectionState::Error);
                         break;
                     }
                     _ => {}
@@ -771,6 +941,7 @@ impl WsClient {
             let write_tx_clone = write_tx.clone();
             let ping_stats = Arc::clone(&self.stats);
             let ping_state = Arc::clone(&state);
+            let ping_state_tx = self.state_tx.clone();
             let pong_timeout_ms = self.config.pong_timeout;
 
             tokio::spawn(async move {
@@ -794,7 +965,11 @@ impl WsClient {
                                 current_time = now,
                                 "WebSocket pong timeout detected - connection appears unresponsive (zombie connection)"
                             );
-                            ping_state.store(WsConnectionState::Error.as_u8(), Ordering::Release);
+                            Self::set_shared_state(
+                                &ping_state,
+                                &ping_state_tx,
+                                WsConnectionState::Error,
+                            );
                             debug!(
                                 "WebSocket state set to Error due to pong timeout - AutoReconnectCoordinator will trigger reconnection if enabled"
                             );
@@ -887,102 +1062,78 @@ impl WsClient {
     /// This method implements the configured backpressure strategy when the
     /// message channel is full.
     async fn send_with_backpressure(
-        tx: &mpsc::Sender<JsonValue>,
+        queue: &BoundedInboundQueue<JsonValue>,
         message: JsonValue,
         strategy: BackpressureStrategy,
         dropped_counter: &Arc<AtomicU32>,
+        saturation_counter: &Arc<AtomicU64>,
     ) {
-        match strategy {
-            BackpressureStrategy::Block => {
-                // Block until space is available
-                if tx.send(message).await.is_err() {
-                    warn!("Message channel closed");
+        let outcome = if strategy == BackpressureStrategy::Block {
+            if let Ok(outcome) = tokio::time::timeout(
+                INBOUND_STALL_TIMEOUT,
+                queue.push(message, BackpressureStrategy::Block),
+            )
+            .await
+            {
+                outcome
+            } else {
+                let saturation = saturation_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                let dropped = dropped_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                warn!(
+                    saturation_count = saturation,
+                    dropped_count = dropped,
+                    stall_timeout_ms = INBOUND_STALL_TIMEOUT.as_millis(),
+                    "Inbound queue saturation exceeded finite stall budget"
+                );
+                return;
+            }
+        } else {
+            queue.push(message, strategy).await
+        };
+
+        match outcome {
+            PushOutcome::Enqueued => {}
+            PushOutcome::DroppedOldest { dropped } | PushOutcome::DroppedNewest { dropped } => {
+                let increment = u32::try_from(dropped).unwrap_or(u32::MAX);
+                let count = dropped_counter.fetch_add(increment, Ordering::Relaxed) + increment;
+                if count % 100 == 1 {
+                    warn!(dropped_count = count, ?strategy, "Inbound message dropped");
                 }
             }
-            BackpressureStrategy::DropNewest => {
-                // Try to send, drop if full
-                match tx.try_send(message) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        let count = dropped_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                        if count % 100 == 1 {
-                            // Log every 100th drop to avoid log spam
-                            warn!(
-                                dropped_count = count,
-                                "Message channel full, dropping newest message (backpressure)"
-                            );
-                        }
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        warn!("Message channel closed");
-                    }
-                }
-            }
-            BackpressureStrategy::DropOldest => {
-                // Try to send, if full, make room by receiving and discarding
-                match tx.try_send(message) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(msg)) => {
-                        // Channel is full, we need to drop oldest
-                        // Since we can't directly remove from the channel,
-                        // we use a permit-based approach
-                        let count = dropped_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                        if count % 100 == 1 {
-                            warn!(
-                                dropped_count = count,
-                                "Message channel full, dropping oldest message (backpressure)"
-                            );
-                        }
-                        // For DropOldest, we actually drop the newest since we can't
-                        // remove from the receiver side. The semantic is that we
-                        // prioritize not blocking the read loop.
-                        // A true DropOldest would require a different data structure.
-                        drop(msg);
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        warn!("Message channel closed");
-                    }
-                }
-            }
+            PushOutcome::Closed => warn!("Inbound message queue closed"),
         }
     }
 
-    async fn send_subscribe_message(
-        &self,
-        channel: String,
-        symbol: Option<String>,
-        params: Option<HashMap<String, LegacyJsonValue>>,
-    ) -> Result<()> {
-        let msg = WsMessage::Subscribe {
-            channel,
-            symbol,
-            params,
-        };
-        let json = serde_json::to_value(&msg).map_err(Error::from)?;
-        self.send_json(&json).await
-    }
-
-    async fn send_unsubscribe_message(
-        &self,
-        channel: String,
-        symbol: Option<String>,
-    ) -> Result<()> {
-        let msg = WsMessage::Unsubscribe { channel, symbol };
-        let json = serde_json::to_value(&msg).map_err(Error::from)?;
-        self.send_json(&json).await
+    fn set_shared_state(
+        state: &AtomicU8,
+        state_tx: &watch::Sender<WsConnectionState>,
+        next: WsConnectionState,
+    ) {
+        state.store(next.as_u8(), Ordering::Release);
+        state_tx.send_replace(next);
     }
 
     pub(crate) async fn resubscribe_all(&self) -> Result<()> {
-        let subs = self.subscription_manager.collect_subscriptions();
-        for subscription in subs {
-            self.send_subscribe_message(
-                subscription.channel.clone(),
-                subscription.symbol.clone(),
-                subscription.params.clone(),
-            )
-            .await?;
+        let epoch = self.connection_epoch();
+        let replay = self.subscription_manager.prepare_replay(epoch);
+        let mut failures = Vec::new();
+        for (key, message) in replay {
+            let result = self.send_json(&message).await;
+            self.subscription_manager
+                .record_send_result(&key, epoch, result.is_ok());
+            if let Err(error) = result {
+                failures.push(format!("{key}: {error}"));
+            }
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::network(format!(
+                "Failed to replay {} subscription(s): {}",
+                failures.len(),
+                failures.join("; ")
+            )))
+        }
     }
 }
 
@@ -1018,6 +1169,106 @@ mod tests {
         let config = WsConfig::default();
         assert_eq!(config.connect_timeout, 10000);
         assert_eq!(config.max_subscriptions, DEFAULT_MAX_SUBSCRIPTIONS);
+        assert_eq!(config.backpressure_strategy, BackpressureStrategy::Block);
+    }
+
+    #[test]
+    fn test_inbound_receiver_can_only_be_claimed_once() {
+        let client = WsClient::new(WsConfig::default());
+        assert!(client.take_inbound_receiver().is_ok());
+        assert!(client.take_inbound_receiver().is_err());
+    }
+
+    #[tokio::test]
+    async fn test_central_ingress_stall_is_finite_and_observable() {
+        let queue = BoundedInboundQueue::new(1).unwrap();
+        queue
+            .push(
+                sonic_rs::json!({"sequence": 1}),
+                BackpressureStrategy::Block,
+            )
+            .await;
+        let dropped = Arc::new(AtomicU32::new(0));
+        let saturation = Arc::new(AtomicU64::new(0));
+        let started = std::time::Instant::now();
+
+        WsClient::send_with_backpressure(
+            &queue,
+            sonic_rs::json!({"sequence": 2}),
+            BackpressureStrategy::Block,
+            &dropped,
+            &saturation,
+        )
+        .await;
+
+        assert!(started.elapsed() < Duration::from_millis(250));
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(saturation.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.pop().await, Some(sonic_rs::json!({"sequence": 1})));
+    }
+
+    #[tokio::test]
+    async fn test_state_transitions_are_observable() {
+        let client = WsClient::new(WsConfig::default());
+        let mut state = client.subscribe_state();
+
+        client.set_state(WsConnectionState::Connecting);
+
+        state.changed().await.unwrap();
+        assert_eq!(*state.borrow_and_update(), WsConnectionState::Connecting);
+        assert_eq!(client.connection_epoch(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_connection_epoch_increments_per_successful_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for sequence in 1..=2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                websocket
+                    .send(Message::Text(
+                        format!(r#"{{"sequence":{sequence}}}"#).into(),
+                    ))
+                    .await
+                    .unwrap();
+                websocket.close(None).await.unwrap();
+            }
+        });
+
+        let client = WsClient::new(WsConfig {
+            url: format!("ws://{address}"),
+            ping_interval: 0,
+            ..WsConfig::default()
+        });
+        let mut inbound = client.take_inbound_receiver().unwrap();
+
+        client.connect().await.unwrap();
+        assert!(inbound.recv().await.is_some());
+        assert_eq!(client.connection_epoch(), 1);
+        client.disconnect().await.unwrap();
+
+        client.connect().await.unwrap();
+        assert!(inbound.recv().await.is_some());
+        assert_eq!(client.connection_epoch(), 2);
+        client.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_failed_connect_does_not_increment_epoch() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = WsClient::new(WsConfig {
+            url: format!("ws://{address}"),
+            connect_timeout: 100,
+            ..WsConfig::default()
+        });
+
+        assert!(client.connect().await.is_err());
+        assert_eq!(client.connection_epoch(), 0);
     }
 
     #[test]
@@ -1235,11 +1486,12 @@ mod tests {
         assert_eq!(manager.count(), 0);
         assert!(!manager.is_full());
 
-        let sub = Subscription {
-            channel: "ticker".to_string(),
-            symbol: Some("BTC/USDT".to_string()),
-            params: None,
-        };
+        let sub = Subscription::raw(
+            "ticker".to_string(),
+            Some("BTC/USDT".to_string()),
+            serde_json::json!({"op":"subscribe"}),
+            Some(serde_json::json!({"op":"unsubscribe"})),
+        );
         assert!(manager.try_add("ticker:BTC/USDT".to_string(), sub).is_ok());
         assert_eq!(manager.count(), 1);
     }

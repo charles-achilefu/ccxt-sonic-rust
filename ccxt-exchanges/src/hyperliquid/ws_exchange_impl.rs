@@ -2,21 +2,21 @@
 //!
 //! This module implements the unified `WsExchange` trait from `ccxt-core` for HyperLiquid.
 
+use crate::orderbook_assembler::HyperliquidBookAssembler;
+use crate::ws_routing::{market_route, routed_book_stream, routed_flat_stream, routed_stream};
 use async_trait::async_trait;
 use ccxt_core::{
     Error, Result,
-    types::financial::{Amount, Price},
+    types::financial::Price,
     types::{Balance, Market, Ohlcv, Order, OrderBook, Ticker, Timeframe, Trade},
     ws_client::WsConnectionState,
     ws_exchange::{MessageStream, WsExchange},
+    ws_router::{ProductType, Venue},
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::sync::Arc;
-use tokio::sync::mpsc;
-use tokio::time::{Duration, timeout};
-use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use super::{HyperLiquid, parser};
 
@@ -102,103 +102,79 @@ impl WsExchange for HyperLiquid {
         let (base, symbol_name, market) = resolve_market(self, symbol).await?;
 
         let ws = get_ws(self).await?;
+        let all_mids = ws.subscribe_route(market_route(
+            Venue::Hyperliquid,
+            ProductType::Perpetual,
+            "allMids",
+            None,
+            None,
+        ));
+        let l2_book = ws.subscribe_route(market_route(
+            Venue::Hyperliquid,
+            ProductType::Perpetual,
+            "l2Book",
+            Some(&base),
+            None,
+        ));
         ws.subscribe_all_mids().await?;
         ws.subscribe_l2_book(&base).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Ticker>>();
-        let ws = ws.clone();
-        tokio::spawn(async move {
-            loop {
-                if !ws.is_connected() {
-                    let _ = ws.connect().await;
-                }
-
-                #[allow(clippy::manual_unwrap_or_default)]
-                let msg = match timeout(Duration::from_secs(2), ws.receive()).await {
-                    Ok(msg) => msg,
-                    Err(_) => None,
-                };
-
-                if let Some(msg) = msg {
-                    let channel = msg.get("channel").and_then(|v| v.as_str());
-                    if channel == Some("allMids") {
-                        let data = msg.get("data").unwrap_or(&msg);
-                        if let Some(obj) = data.as_object() {
-                            if let Some(mid) = obj.get(&base).and_then(|v| v.as_str()) {
-                                if let Ok(price) = Decimal::from_str(mid) {
-                                    match parser::parse_ticker(
-                                        &symbol_name,
-                                        price,
-                                        market.as_deref(),
-                                    ) {
-                                        Ok(ticker) => {
-                                            if tx.send(Ok(ticker)).is_err() {
-                                                break;
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send(Err(e));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        continue;
-                    }
-
-                    if channel == Some("l2Book") {
-                        let data = msg.get("data").unwrap_or(&msg);
-                        if let Some(coin) = data.get("coin").and_then(|v| v.as_str()) {
-                            if coin != base {
-                                continue;
-                            }
-                        }
-                        if let Ok(book) = parser::parse_orderbook(data, symbol_name.clone()) {
-                            if let (Some(best_bid), Some(best_ask)) =
-                                (book.bids.first(), book.asks.first())
-                            {
-                                let mid = (best_bid.price.as_decimal()
-                                    + best_ask.price.as_decimal())
-                                    / Decimal::from(2);
-                                let timestamp = chrono::Utc::now().timestamp_millis();
-                                let ticker = Ticker {
-                                    symbol: symbol_name.clone(),
-                                    timestamp,
-                                    datetime: parser::timestamp_to_datetime(timestamp),
-                                    high: None,
-                                    low: None,
-                                    bid: Some(Price::new(best_bid.price.as_decimal())),
-                                    bid_volume: Some(Amount::new(best_bid.amount.as_decimal())),
-                                    ask: Some(Price::new(best_ask.price.as_decimal())),
-                                    ask_volume: Some(Amount::new(best_ask.amount.as_decimal())),
-                                    vwap: None,
-                                    open: None,
-                                    close: Some(Price::new(mid)),
-                                    last: Some(Price::new(mid)),
-                                    previous_close: None,
-                                    change: None,
-                                    percentage: None,
-                                    average: None,
-                                    base_volume: None,
-                                    quote_volume: None,
-                                    funding_rate: None,
-                                    open_interest: None,
-                                    index_price: None,
-                                    mark_price: None,
-                                    info: std::collections::HashMap::new(),
-                                };
-                                if tx.send(Ok(ticker)).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let mids_base = base.clone();
+        let mids_symbol = symbol_name.clone();
+        let mids_market = market.clone();
+        let mids_stream = routed_stream(all_mids, move |message| {
+            let data = message
+                .get("data")
+                .and_then(|data| data.get("mids"))
+                .or_else(|| message.get("data"))
+                .unwrap_or(message);
+            let Some(mid) = data
+                .as_object()
+                .and_then(|object| object.get(&mids_base))
+                .and_then(JsonValueTrait::as_str)
+            else {
+                return Ok(None);
+            };
+            let price = Decimal::from_str(mid)
+                .map_err(|error| Error::invalid_request(format!("Invalid mid price: {error}")))?;
+            parser::parse_ticker(&mids_symbol, price, mids_market.as_deref()).map(Some)
         });
-
-        let stream = UnboundedReceiverStream::new(rx);
-        Ok(Box::pin(stream))
+        let book_stream = routed_stream(l2_book, move |message| {
+            let data = message.get("data").unwrap_or(message);
+            let book = parser::parse_orderbook(data, symbol_name.clone())?;
+            let (Some(best_bid), Some(best_ask)) = (book.bids.first(), book.asks.first()) else {
+                return Ok(None);
+            };
+            let mid =
+                (best_bid.price.as_decimal() + best_ask.price.as_decimal()) / Decimal::from(2);
+            let timestamp = chrono::Utc::now().timestamp_millis();
+            Ok(Some(Ticker {
+                symbol: symbol_name.clone(),
+                timestamp,
+                datetime: parser::timestamp_to_datetime(timestamp),
+                high: None,
+                low: None,
+                bid: Some(best_bid.price),
+                bid_volume: Some(best_bid.amount),
+                ask: Some(best_ask.price),
+                ask_volume: Some(best_ask.amount),
+                vwap: None,
+                open: None,
+                close: Some(Price::new(mid)),
+                last: Some(Price::new(mid)),
+                previous_close: None,
+                change: None,
+                percentage: None,
+                average: None,
+                base_volume: None,
+                quote_volume: None,
+                funding_rate: None,
+                open_interest: None,
+                index_price: None,
+                mark_price: None,
+                info: std::collections::HashMap::new(),
+            }))
+        });
+        Ok(Box::pin(futures::stream::select(mids_stream, book_stream)))
     }
 
     async fn watch_tickers(&self, _symbols: &[String]) -> Result<MessageStream<Vec<Ticker>>> {
@@ -213,98 +189,44 @@ impl WsExchange for HyperLiquid {
         let (base, symbol_name, _market) = resolve_market(self, symbol).await?;
 
         let ws = get_ws(self).await?;
+        let receiver = ws.subscribe_route(market_route(
+            Venue::Hyperliquid,
+            ProductType::Perpetual,
+            "l2Book",
+            Some(&base),
+            None,
+        ));
         ws.subscribe_l2_book(&base).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<OrderBook>>();
-        let ws = ws.clone();
-        tokio::spawn(async move {
-            loop {
-                if !ws.is_connected() {
-                    let _ = ws.connect().await;
-                }
-
-                #[allow(clippy::manual_unwrap_or_default)]
-                let msg = match timeout(Duration::from_secs(2), ws.receive()).await {
-                    Ok(msg) => msg,
-                    Err(_) => None,
-                };
-
-                if let Some(msg) = msg {
-                    let channel = msg.get("channel").and_then(|v| v.as_str());
-                    if channel != Some("l2Book") {
-                        continue;
-                    }
-                    let data = msg.get("data").unwrap_or(&msg);
-                    if let Some(coin) = data.get("coin").and_then(|v| v.as_str()) {
-                        if coin != base {
-                            continue;
-                        }
-                    }
-                    match parser::parse_orderbook(data, symbol_name.clone()) {
-                        Ok(book) => {
-                            if tx.send(Ok(book)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                        }
-                    }
-                }
-            }
-        });
-
-        let stream = UnboundedReceiverStream::new(rx);
-        Ok(Box::pin(stream))
+        Ok(routed_book_stream(
+            receiver,
+            HyperliquidBookAssembler::new(symbol_name, 20),
+        ))
     }
 
     async fn watch_trades(&self, symbol: &str) -> Result<MessageStream<Vec<Trade>>> {
         let (base, _symbol_name, market) = resolve_market(self, symbol).await?;
 
         let ws = get_ws(self).await?;
+        let receiver = ws.subscribe_route(market_route(
+            Venue::Hyperliquid,
+            ProductType::Perpetual,
+            "trades",
+            Some(&base),
+            None,
+        ));
         ws.subscribe_trades(&base).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Trade>>>();
-        let ws = ws.clone();
-        tokio::spawn(async move {
-            loop {
-                if !ws.is_connected() {
-                    let _ = ws.connect().await;
+        Ok(routed_stream(receiver, move |message| {
+            let data = message.get("data").unwrap_or(message);
+            let mut trades = Vec::new();
+            if let Some(items) = data.as_array() {
+                for item in items {
+                    trades.push(parser::parse_trade(item, market.as_deref())?);
                 }
-
-                #[allow(clippy::manual_unwrap_or_default)]
-                let msg = match timeout(Duration::from_secs(2), ws.receive()).await {
-                    Ok(msg) => msg,
-                    Err(_) => None,
-                };
-
-                if let Some(msg) = msg {
-                    let channel = msg.get("channel").and_then(|v| v.as_str());
-                    if channel != Some("trades") {
-                        continue;
-                    }
-                    let data = msg.get("data").unwrap_or(&msg);
-                    let mut trades = Vec::new();
-                    if let Some(items) = data.as_array() {
-                        for item in items {
-                            if let Ok(trade) = parser::parse_trade(item, market.as_deref()) {
-                                trades.push(trade);
-                            }
-                        }
-                    } else if let Ok(trade) = parser::parse_trade(data, market.as_deref()) {
-                        trades.push(trade);
-                    }
-                    if !trades.is_empty() {
-                        if tx.send(Ok(trades)).is_err() {
-                            break;
-                        }
-                    }
-                }
+            } else {
+                trades.push(parser::parse_trade(data, market.as_deref())?);
             }
-        });
-
-        let stream = UnboundedReceiverStream::new(rx);
-        Ok(Box::pin(stream))
+            Ok((!trades.is_empty()).then_some(trades))
+        }))
     }
 
     async fn watch_ohlcv(
@@ -324,71 +246,40 @@ impl WsExchange for HyperLiquid {
             Error::authentication("watch_orders requires authentication (wallet address)")
         })?;
 
-        self.load_markets(false).await?;
         let ws = get_ws(self).await?;
-
+        let receiver = ws.subscribe_route(market_route(
+            Venue::Hyperliquid,
+            ProductType::Perpetual,
+            "orderUpdates",
+            None,
+            None,
+        ));
         ws.subscribe_order_updates(address).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Order>>();
-        let ws = ws.clone();
         let symbol_filter = _symbol.map(ToString::to_string);
-        let market_cache = self.base().market_cache.clone();
-        tokio::spawn(async move {
-            loop {
-                if !ws.is_connected() {
-                    let _ = ws.connect().await;
+        Ok(routed_flat_stream(receiver, move |message| {
+            let data = message.get("data").unwrap_or(message);
+            let items: Vec<_> = if let Some(array) = data.as_array() {
+                array.iter().collect()
+            } else if let Some(inner) = data.get("data") {
+                inner
+                    .as_array()
+                    .map_or_else(|| vec![inner], |array| array.iter().collect())
+            } else {
+                vec![data]
+            };
+            let mut orders = Vec::new();
+            for item in items {
+                let order = parser::parse_order(item, None)?;
+                if symbol_filter
+                    .as_ref()
+                    .is_some_and(|filter| order.symbol != *filter)
+                {
+                    continue;
                 }
-
-                #[allow(clippy::manual_unwrap_or_default)]
-                let msg = match timeout(Duration::from_secs(2), ws.receive()).await {
-                    Ok(msg) => msg,
-                    Err(_) => None,
-                };
-
-                if let Some(msg) = msg {
-                    let channel = msg.get("channel").and_then(|v| v.as_str());
-                    if channel != Some("orderUpdates") {
-                        continue;
-                    }
-                    let data = msg.get("data").unwrap_or(&msg);
-                    let mut items = Vec::new();
-                    if let Some(array) = data.as_array() {
-                        items.extend(array.iter().cloned());
-                    } else if let Some(inner) = data.get("data") {
-                        if let Some(array) = inner.as_array() {
-                            items.extend(array.iter().cloned());
-                        } else {
-                            items.push(inner.clone());
-                        }
-                    } else {
-                        items.push(data.clone());
-                    }
-
-                    for item in items {
-                        let market = if let Some(coin) = item.get("coin").and_then(|v| v.as_str()) {
-                            let symbol = format!("{}/USDC:USDC", coin);
-                            market_cache.read().await.get_market(&symbol)
-                        } else {
-                            None
-                        };
-
-                        if let Ok(order) = parser::parse_order(&item, market.as_deref()) {
-                            if let Some(ref filter) = symbol_filter {
-                                if order.symbol != *filter {
-                                    continue;
-                                }
-                            }
-                            if tx.send(Ok(order)).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
+                orders.push(order);
             }
-        });
-
-        let stream = UnboundedReceiverStream::new(rx);
-        Ok(Box::pin(stream))
+            Ok(orders)
+        }))
     }
 
     async fn watch_my_trades(&self, _symbol: Option<&str>) -> Result<MessageStream<Trade>> {
@@ -396,71 +287,38 @@ impl WsExchange for HyperLiquid {
             Error::authentication("watch_my_trades requires authentication (wallet address)")
         })?;
 
-        self.load_markets(false).await?;
         let ws = get_ws(self).await?;
-
+        let receiver = ws.subscribe_route(market_route(
+            Venue::Hyperliquid,
+            ProductType::Perpetual,
+            "userFills",
+            None,
+            None,
+        ));
         ws.subscribe_user_fills(address).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Trade>>();
-        let ws = ws.clone();
         let symbol_filter = _symbol.map(ToString::to_string);
-        let market_cache = self.base().market_cache.clone();
-        tokio::spawn(async move {
-            loop {
-                if !ws.is_connected() {
-                    let _ = ws.connect().await;
+        Ok(routed_flat_stream(receiver, move |message| {
+            let data = message.get("data").unwrap_or(message);
+            let inner = data
+                .get("fills")
+                .or_else(|| data.get("data"))
+                .unwrap_or(data);
+            let items: Vec<_> = inner
+                .as_array()
+                .map_or_else(|| vec![inner], |array| array.iter().collect());
+            let mut trades = Vec::new();
+            for item in items {
+                let trade = parser::parse_trade(item, None)?;
+                if symbol_filter
+                    .as_ref()
+                    .is_some_and(|filter| trade.symbol != *filter)
+                {
+                    continue;
                 }
-
-                #[allow(clippy::manual_unwrap_or_default)]
-                let msg = match timeout(Duration::from_secs(2), ws.receive()).await {
-                    Ok(msg) => msg,
-                    Err(_) => None,
-                };
-
-                if let Some(msg) = msg {
-                    let channel = msg.get("channel").and_then(|v| v.as_str());
-                    if channel != Some("userFills") {
-                        continue;
-                    }
-                    let data = msg.get("data").unwrap_or(&msg);
-                    let mut items = Vec::new();
-                    if let Some(array) = data.as_array() {
-                        items.extend(array.iter().cloned());
-                    } else if let Some(inner) = data.get("data") {
-                        if let Some(array) = inner.as_array() {
-                            items.extend(array.iter().cloned());
-                        } else {
-                            items.push(inner.clone());
-                        }
-                    } else {
-                        items.push(data.clone());
-                    }
-
-                    for item in items {
-                        let market = if let Some(coin) = item.get("coin").and_then(|v| v.as_str()) {
-                            let symbol = format!("{}/USDC:USDC", coin);
-                            market_cache.read().await.get_market(&symbol)
-                        } else {
-                            None
-                        };
-
-                        if let Ok(trade) = parser::parse_trade(&item, market.as_deref()) {
-                            if let Some(ref filter) = symbol_filter {
-                                if trade.symbol != *filter {
-                                    continue;
-                                }
-                            }
-                            if tx.send(Ok(trade)).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
+                trades.push(trade);
             }
-        });
-
-        let stream = UnboundedReceiverStream::new(rx);
-        Ok(Box::pin(stream))
+            Ok(trades)
+        }))
     }
 
     async fn subscribe(&self, _channel: &str, _symbol: Option<&str>) -> Result<()> {

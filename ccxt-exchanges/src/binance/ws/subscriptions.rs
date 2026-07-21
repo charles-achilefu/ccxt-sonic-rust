@@ -3,7 +3,7 @@
 use ccxt_core::json::JsonValue as IngressJsonValue;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 use tokio::sync::RwLock;
 
@@ -73,6 +73,8 @@ pub struct Subscription {
     senders: Arc<std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<IngressJsonValue>>>>,
     /// Reference count for this subscription (how many handles are active)
     ref_count: Arc<AtomicUsize>,
+    /// Messages rejected because a logical subscriber exhausted its bounded queue.
+    lagged_messages: Arc<AtomicU64>,
 }
 
 impl Subscription {
@@ -90,6 +92,7 @@ impl Subscription {
             subscribed_at: Instant::now(),
             senders: Arc::new(std::sync::Mutex::new(vec![sender])),
             ref_count: Arc::new(AtomicUsize::new(1)),
+            lagged_messages: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -113,8 +116,10 @@ impl Subscription {
                         true // keep this sender
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                        // Channel full - keep sender but count as not sent for backpressure
-                        true
+                        self.lagged_messages.fetch_add(1, Ordering::Relaxed);
+                        // A depth stream cannot remain trusted after loss. Removing the
+                        // sender closes that consumer's channel and forces recovery.
+                        false
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                         // Receiver dropped - remove this sender
@@ -142,6 +147,11 @@ impl Subscription {
     /// Returns the current reference count
     pub fn ref_count(&self) -> usize {
         self.ref_count.load(Ordering::SeqCst)
+    }
+
+    /// Returns the number of messages rejected by lagging subscribers.
+    pub fn lagged_messages(&self) -> u64 {
+        self.lagged_messages.load(Ordering::Relaxed)
     }
 }
 
@@ -340,7 +350,9 @@ impl SubscriptionManager {
     /// Returns a list of all active stream names for resubscription
     pub async fn get_active_streams(&self) -> Vec<String> {
         let subs = self.subscriptions.read().await;
-        subs.keys().cloned().collect()
+        let mut streams: Vec<_> = subs.keys().cloned().collect();
+        streams.sort_unstable();
+        streams
     }
 }
 
@@ -487,5 +499,26 @@ impl Drop for SubscriptionHandle {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn full_subscriber_is_closed_and_lag_is_counted() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let subscription = Subscription::new(
+            "btcusdt@depth".into(),
+            "BTCUSDT".into(),
+            SubscriptionType::OrderBook,
+            sender,
+        );
+        assert!(subscription.send(sonic_rs::json!({"u": 1})));
+        assert!(!subscription.send(sonic_rs::json!({"u": 2})));
+        assert_eq!(subscription.lagged_messages(), 1);
+        assert!(receiver.recv().await.is_some());
+        assert!(receiver.recv().await.is_none());
     }
 }

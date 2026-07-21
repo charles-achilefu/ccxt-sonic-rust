@@ -4,10 +4,13 @@
 //! Supports public streams (ticker, orderbook, trades) and private streams
 //! (user events, fills, order updates) with automatic reconnection.
 
+use crate::ws_routing::{VenueRouteBus, classify_hyperliquid};
+
 use ccxt_core::{
     error::Result,
     json::JsonValue as IngressJsonValue,
     ws_client::{WsClient, WsConfig, WsConnectionState},
+    ws_router::{RouteKey, RouteReceiver, Venue},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -32,7 +35,10 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 10;
 pub struct HyperLiquidWs {
     /// WebSocket client instance.
     client: Arc<WsClient>,
+    /// Single-reader route-aware fan-out.
+    routes: Arc<VenueRouteBus>,
     /// Active subscriptions.
+    /// Non-authoritative typed compatibility mirror; replay is owned by `WsClient`.
     subscriptions: Arc<RwLock<Vec<Subscription>>>,
     ping_active: Arc<AtomicBool>,
     ping_task: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -85,8 +91,15 @@ impl HyperLiquidWs {
             ..Default::default()
         };
 
+        let client = Arc::new(WsClient::new(config));
+        let routes = Arc::new(VenueRouteBus::new(
+            Arc::clone(&client),
+            classify_hyperliquid,
+            Venue::Hyperliquid,
+        ));
         Self {
-            client: Arc::new(WsClient::new(config)),
+            client,
+            routes,
             subscriptions: Arc::new(RwLock::new(Vec::new())),
             ping_active: Arc::new(AtomicBool::new(false)),
             ping_task: Arc::new(Mutex::new(None)),
@@ -96,14 +109,15 @@ impl HyperLiquidWs {
     /// Connects to the WebSocket server.
     pub async fn connect(&self) -> Result<()> {
         self.client.connect().await?;
+        self.routes.start().await?;
         self.start_ping_loop().await;
-        self.resubscribe_all().await?;
         Ok(())
     }
 
     /// Disconnects from the WebSocket server.
     pub async fn disconnect(&self) -> Result<()> {
         self.stop_ping_loop().await;
+        self.routes.stop().await;
         self.client.disconnect().await
     }
 
@@ -119,7 +133,11 @@ impl HyperLiquidWs {
 
     /// Receives the next message from the WebSocket.
     pub async fn receive(&self) -> Option<IngressJsonValue> {
-        self.client.receive().await
+        self.routes.receive_raw().await
+    }
+
+    pub(crate) fn subscribe_route(&self, route: RouteKey) -> RouteReceiver {
+        self.routes.subscribe(route)
     }
 
     // ========================================================================
@@ -211,40 +229,65 @@ impl HyperLiquidWs {
         sub_type: SubscriptionType,
         symbol: Option<String>,
     ) -> Result<()> {
+        #[allow(clippy::disallowed_methods)]
+        let msg = Self::build_subscription_message(&sub_type, symbol.as_deref());
+        let mut unsubscribe = msg.clone();
+        if let Some(object) = unsubscribe.as_object_mut() {
+            object.insert("method".into(), Value::String("unsubscribe".into()));
+        }
+        let key = Self::subscription_key(&sub_type, symbol.as_deref());
+        self.client
+            .acquire_raw_subscription(key, msg, Some(unsubscribe))
+            .await?;
         let mut subs = self.subscriptions.write().await;
-        if subs
+        if !subs
             .iter()
             .any(|sub| sub.sub_type == sub_type && sub.symbol == symbol)
         {
-            return Ok(());
+            subs.push(Subscription { sub_type, symbol });
         }
-        #[allow(clippy::disallowed_methods)]
-        let msg = Self::build_subscription_message(&sub_type, symbol.as_deref());
-        self.client.send_json(&msg).await?;
-        subs.push(Subscription { sub_type, symbol });
         Ok(())
     }
 
     async fn send_candle_subscription(&self, symbol: &str, interval: &str) -> Result<()> {
-        let mut subs = self.subscriptions.write().await;
         let key = format!("{}:{}", symbol, interval);
-        if subs.iter().any(|sub| {
-            sub.sub_type == SubscriptionType::Candle && sub.symbol.as_deref() == Some(&key)
-        }) {
-            return Ok(());
-        }
         let mut subscription_map = serde_json::Map::new();
         subscription_map.insert("type".to_string(), Value::String("candle".to_string()));
         subscription_map.insert("coin".to_string(), Value::String(symbol.to_string()));
         subscription_map.insert("interval".to_string(), Value::String(interval.to_string()));
         #[allow(clippy::disallowed_methods)]
         let msg = json!({"method": "subscribe", "subscription": subscription_map});
-        self.client.send_json(&msg).await?;
-        subs.push(Subscription {
-            sub_type: SubscriptionType::Candle,
-            symbol: Some(key),
-        });
+        let mut unsubscribe = msg.clone();
+        if let Some(object) = unsubscribe.as_object_mut() {
+            object.insert("method".into(), Value::String("unsubscribe".into()));
+        }
+        let registry_key = Self::subscription_key(&SubscriptionType::Candle, Some(&key));
+        self.client
+            .acquire_raw_subscription(registry_key, msg, Some(unsubscribe))
+            .await?;
+        let mut subs = self.subscriptions.write().await;
+        if !subs.iter().any(|sub| {
+            sub.sub_type == SubscriptionType::Candle && sub.symbol.as_deref() == Some(&key)
+        }) {
+            subs.push(Subscription {
+                sub_type: SubscriptionType::Candle,
+                symbol: Some(key),
+            });
+        }
         Ok(())
+    }
+
+    fn subscription_key(sub_type: &SubscriptionType, symbol: Option<&str>) -> String {
+        let channel = match sub_type {
+            SubscriptionType::AllMids => "allMids",
+            SubscriptionType::L2Book => "l2Book",
+            SubscriptionType::Trades => "trades",
+            SubscriptionType::Candle => "candle",
+            SubscriptionType::UserEvents => "userEvents",
+            SubscriptionType::UserFills => "userFills",
+            SubscriptionType::OrderUpdates => "orderUpdates",
+        };
+        format!("{channel}:{}", symbol.unwrap_or("*"))
     }
 
     #[allow(clippy::disallowed_methods)]
@@ -291,33 +334,6 @@ impl HyperLiquidWs {
             SubscriptionType::Candle => {}
         }
         json!({"method": "subscribe", "subscription": subscription_map})
-    }
-
-    async fn resubscribe_all(&self) -> Result<()> {
-        let subs = self.subscriptions.read().await.clone();
-        for sub in subs {
-            if sub.sub_type == SubscriptionType::Candle {
-                if let Some(symbol) = sub.symbol.as_deref() {
-                    if let Some((coin, interval)) = symbol.split_once(':') {
-                        let mut subscription_map = serde_json::Map::new();
-                        subscription_map
-                            .insert("type".to_string(), Value::String("candle".to_string()));
-                        subscription_map
-                            .insert("coin".to_string(), Value::String(coin.to_string()));
-                        subscription_map
-                            .insert("interval".to_string(), Value::String(interval.to_string()));
-                        #[allow(clippy::disallowed_methods)]
-                        let msg = json!({"method": "subscribe", "subscription": subscription_map});
-                        self.client.send_json(&msg).await?;
-                        continue;
-                    }
-                }
-            }
-            #[allow(clippy::disallowed_methods)]
-            let msg = Self::build_subscription_message(&sub.sub_type, sub.symbol.as_deref());
-            self.client.send_json(&msg).await?;
-        }
-        Ok(())
     }
 
     async fn start_ping_loop(&self) {

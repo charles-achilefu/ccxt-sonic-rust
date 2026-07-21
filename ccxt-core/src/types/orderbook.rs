@@ -91,11 +91,11 @@ pub struct OrderBook {
 
     /// BTree map for efficient bid updates (price -> amount)
     #[serde(skip)]
-    pub bids_map: BTreeMap<String, Decimal>,
+    pub bids_map: BTreeMap<Price, Amount>,
 
     /// BTree map for efficient ask updates (price -> amount)
     #[serde(skip)]
-    pub asks_map: BTreeMap<String, Decimal>,
+    pub asks_map: BTreeMap<Price, Amount>,
 
     /// Whether orderbook is synchronized
     #[serde(skip)]
@@ -239,13 +239,11 @@ impl OrderBook {
         self.asks_map.clear();
 
         for entry in &self.bids {
-            self.bids_map
-                .insert(entry.price.to_string(), entry.amount.as_decimal());
+            self.bids_map.insert(entry.price, entry.amount);
         }
 
         for entry in &self.asks {
-            self.asks_map
-                .insert(entry.price.to_string(), entry.amount.as_decimal());
+            self.asks_map.insert(entry.price, entry.amount);
         }
 
         self.sort();
@@ -320,25 +318,23 @@ impl OrderBook {
 
         // Apply bid updates
         for entry in &delta.bids {
-            let price_str = entry.price.to_string();
             if entry.amount == Amount::new(Decimal::ZERO) {
                 // Remove price level
-                self.bids_map.remove(&price_str);
+                self.bids_map.remove(&entry.price);
             } else {
                 // Update price level
-                self.bids_map.insert(price_str, entry.amount.as_decimal());
+                self.bids_map.insert(entry.price, entry.amount);
             }
         }
 
         // Apply ask updates
         for entry in &delta.asks {
-            let price_str = entry.price.to_string();
             if entry.amount == Amount::new(Decimal::ZERO) {
                 // Remove price level
-                self.asks_map.remove(&price_str);
+                self.asks_map.remove(&entry.price);
             } else {
                 // Update price level
-                self.asks_map.insert(price_str, entry.amount.as_decimal());
+                self.asks_map.insert(entry.price, entry.amount);
             }
         }
 
@@ -359,36 +355,14 @@ impl OrderBook {
             .bids_map
             .iter()
             .rev()
-            .filter_map(|(price_str, amount)| match price_str.parse::<Decimal>() {
-                Ok(price) => Some(OrderBookEntry::new(Price::new(price), Amount::new(*amount))),
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to parse bid price '{}' for {}: {}. Skipping entry.",
-                        price_str,
-                        self.symbol,
-                        e
-                    );
-                    None
-                }
-            })
+            .map(|(price, amount)| OrderBookEntry::new(*price, *amount))
             .collect();
 
         // Rebuild asks (ascending order)
         self.asks = self
             .asks_map
             .iter()
-            .filter_map(|(price_str, amount)| match price_str.parse::<Decimal>() {
-                Ok(price) => Some(OrderBookEntry::new(Price::new(price), Amount::new(*amount))),
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to parse ask price '{}' for {}: {}. Skipping entry.",
-                        price_str,
-                        self.symbol,
-                        e
-                    );
-                    None
-                }
-            })
+            .map(|(price, amount)| OrderBookEntry::new(*price, *amount))
             .collect();
     }
 
@@ -468,13 +442,13 @@ impl OrderBook {
     }
 
     /// Check if resync is needed and rate limit is satisfied
-    /// Rate limit: minimum 1 second between resyncs
+    /// Rate limit: minimum 5 seconds between resyncs
     pub fn should_resync(&self, current_time: i64) -> bool {
         if !self.needs_resync {
             return false;
         }
 
-        // Rate limit: at least 1000ms between resyncs
+        // Rate limit: at least 5000ms between resyncs
         current_time - self.last_resync_time >= MIN_RESYNC_INTERVAL_MS
     }
 
@@ -670,8 +644,8 @@ mod tests {
 
         assert!(result.is_ok());
         assert_eq!(ob.nonce, Some(110));
-        assert!(ob.bids_map.contains_key("49950"));
-        assert!(ob.asks_map.contains_key("50150"));
+        assert!(ob.bids_map.contains_key(&Price::new(dec!(49950))));
+        assert!(ob.asks_map.contains_key(&Price::new(dec!(50150))));
     }
 
     #[test]
@@ -730,7 +704,7 @@ mod tests {
         assert!(result.is_ok());
 
         // Verify price level was removed
-        assert!(!ob.bids_map.contains_key("49900"));
+        assert!(!ob.bids_map.contains_key(&Price::new(dec!(49900))));
         assert_eq!(ob.bids.len(), 1);
     }
 
@@ -854,10 +828,14 @@ mod tests {
         let mut ob = OrderBook::new("BTC/USDT".to_string(), 1234567890);
 
         // Manually populate maps (maps store Decimal, not Amount)
-        ob.bids_map.insert("50000".to_string(), dec!(1.0));
-        ob.bids_map.insert("49900".to_string(), dec!(2.0));
-        ob.asks_map.insert("50100".to_string(), dec!(1.5));
-        ob.asks_map.insert("50200".to_string(), dec!(2.5));
+        ob.bids_map
+            .insert(Price::new(dec!(50000)), Amount::new(dec!(1.0)));
+        ob.bids_map
+            .insert(Price::new(dec!(49900)), Amount::new(dec!(2.0)));
+        ob.asks_map
+            .insert(Price::new(dec!(50100)), Amount::new(dec!(1.5)));
+        ob.asks_map
+            .insert(Price::new(dec!(50200)), Amount::new(dec!(2.5)));
 
         ob.rebuild_sides();
 
@@ -870,5 +848,38 @@ mod tests {
         assert_eq!(ob.asks.len(), 2);
         assert_eq!(ob.asks[0].price, Price::from(dec!(50100)));
         assert_eq!(ob.asks[1].price, Price::from(dec!(50200)));
+    }
+
+    #[test]
+    fn numerically_equal_prices_share_one_level() {
+        let mut ob = OrderBook::new(Symbol::from("BTC/USDT"), 0);
+        ob.bids_map
+            .insert(Price::new(dec!(2)), Amount::new(dec!(1)));
+        ob.bids_map
+            .insert(Price::new(dec!(2.0)), Amount::new(dec!(3)));
+
+        ob.rebuild_sides();
+
+        assert_eq!(ob.bids_map.len(), 1);
+        assert_eq!(ob.bids.len(), 1);
+        assert_eq!(ob.bids[0].amount, Amount::new(dec!(3)));
+    }
+
+    #[test]
+    fn numeric_price_order_crosses_lexical_boundary_correctly() {
+        let mut ob = OrderBook::new(Symbol::from("BTC/USDT"), 0);
+        ob.bids_map
+            .insert(Price::new(dec!(9.9)), Amount::new(dec!(1)));
+        ob.bids_map
+            .insert(Price::new(dec!(10.0)), Amount::new(dec!(2)));
+        ob.asks_map
+            .insert(Price::new(dec!(9.9)), Amount::new(dec!(1)));
+        ob.asks_map
+            .insert(Price::new(dec!(10.0)), Amount::new(dec!(2)));
+
+        ob.rebuild_sides();
+
+        assert_eq!(ob.bids[0].price, Price::new(dec!(10.0)));
+        assert_eq!(ob.asks[0].price, Price::new(dec!(9.9)));
     }
 }

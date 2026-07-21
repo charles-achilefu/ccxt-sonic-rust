@@ -106,15 +106,15 @@ pub const DEFAULT_WRITE_CHANNEL_CAPACITY: usize = 100;
 /// Backpressure strategy when message channel is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackpressureStrategy {
-    /// Drop the oldest message in the queue (default).
+    /// Drop the oldest message in the queue.
     /// This ensures the most recent data is always available.
-    #[default]
     DropOldest,
     /// Drop the newest message (the one being sent).
     /// This preserves message ordering but may lose recent updates.
     DropNewest,
     /// Block until space is available.
     /// Warning: This can cause the WebSocket read loop to stall.
+    #[default]
     Block,
 }
 
@@ -154,7 +154,7 @@ pub struct WsConfig {
     pub write_channel_capacity: usize,
     /// Strategy to use when message channel is full.
     ///
-    /// Default: `DropOldest` to ensure most recent data is available.
+    /// Default: `Block` so physical message loss is never silent.
     pub backpressure_strategy: BackpressureStrategy,
     /// Maximum message size in bytes.
     ///

@@ -119,6 +119,9 @@ pub mod hyperliquid;
 /// OKX exchange implementation
 pub mod okx;
 
+mod orderbook_assembler;
+mod ws_routing;
+
 /// Prelude module for convenient imports
 pub mod prelude {
     pub use crate::binance::{Binance, BinanceBuilder};

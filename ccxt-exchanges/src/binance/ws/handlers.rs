@@ -9,7 +9,7 @@ use ccxt_core::types::OrderBook;
 use ccxt_core::types::financial::{Amount, Price};
 use ccxt_core::types::orderbook::{OrderBookDelta, OrderBookEntry};
 use rust_decimal::Decimal;
-use sonic_rs::{JsonContainerTrait, JsonValueTrait};
+use sonic_rs::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +21,7 @@ struct MessageLoopContext {
     is_connected: Arc<std::sync::atomic::AtomicBool>,
     reconnect_config: Arc<tokio::sync::RwLock<super::subscriptions::ReconnectConfig>>,
     request_id: Arc<std::sync::atomic::AtomicU64>,
+    connection_epoch: Arc<std::sync::atomic::AtomicU64>,
     listen_key_manager: Option<Arc<super::listen_key::ListenKeyManager>>,
     base_url: String,
     current_url: String,
@@ -54,6 +55,8 @@ pub struct MessageRouter {
 
     /// Request ID counter (used for subscribe/unsubscribe)
     request_id: Arc<std::sync::atomic::AtomicU64>,
+    /// Monotonic physical-connection generation used to reject delayed frames.
+    connection_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl MessageRouter {
@@ -75,6 +78,7 @@ impl MessageRouter {
             listen_key_manager,
             ws_url,
             request_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            connection_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -97,6 +101,8 @@ impl MessageRouter {
         };
         let client = ccxt_core::ws_client::WsClient::new(config);
         client.connect().await?;
+        self.connection_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 
         *self.ws_client.write().await = Some(client);
 
@@ -108,6 +114,7 @@ impl MessageRouter {
         let is_connected = self.is_connected.clone();
         let reconnect_config = self.reconnect_config.clone();
         let request_id = self.request_id.clone();
+        let connection_epoch = self.connection_epoch.clone();
         let listen_key_manager = self.listen_key_manager.clone();
 
         let ws_url = self.ws_url.clone();
@@ -119,6 +126,7 @@ impl MessageRouter {
             is_connected,
             reconnect_config,
             request_id,
+            connection_epoch,
             listen_key_manager,
             base_url: ws_url,
             current_url,
@@ -191,6 +199,12 @@ impl MessageRouter {
             }
         }
         0
+    }
+
+    /// Returns the current Binance physical-connection generation.
+    pub fn connection_epoch(&self) -> u64 {
+        self.connection_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Applies a new reconnection configuration
@@ -294,6 +308,8 @@ impl MessageRouter {
                     )
                     .await
                     {
+                        ctx.connection_epoch
+                            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                         Self::resubscribe_all(
                             &ctx.ws_client,
                             &ctx.subscription_manager,
@@ -311,59 +327,77 @@ impl MessageRouter {
                 break;
             }
 
-            let message_opt = {
+            let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let dispatcher = {
                 let guard = ctx.ws_client.read().await;
                 if let Some(client) = guard.as_ref() {
-                    client.receive().await
+                    let subscription_manager = Arc::clone(&ctx.subscription_manager);
+                    let listen_key_manager = ctx.listen_key_manager.clone();
+                    let delivered = Arc::clone(&delivered);
+                    let connection_epoch = ctx
+                        .connection_epoch
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    client
+                        .spawn_single_reader_dispatch(move |value| {
+                            let subscription_manager = Arc::clone(&subscription_manager);
+                            let listen_key_manager = listen_key_manager.clone();
+                            let delivered = Arc::clone(&delivered);
+                            async move {
+                                delivered.store(true, std::sync::atomic::Ordering::Release);
+                                let _ = Self::handle_message(
+                                    value,
+                                    subscription_manager,
+                                    listen_key_manager,
+                                    connection_epoch,
+                                )
+                                .await;
+                            }
+                        })
+                        .ok()
                 } else {
                     None
                 }
             };
 
-            if let Some(value) = message_opt {
-                if let Err(_e) = Self::handle_message(
-                    value,
-                    ctx.subscription_manager.clone(),
+            if let Some(dispatcher) = dispatcher {
+                let _ = dispatcher.await;
+            }
+            if delivered.load(std::sync::atomic::Ordering::Acquire) {
+                reconnect_attempt = 0;
+            }
+
+            let config = ctx.reconnect_config.read().await;
+            if config.should_retry(reconnect_attempt) {
+                let delay = config.calculate_delay(reconnect_attempt);
+                drop(config);
+
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+
+                if let Ok(()) = Self::reconnect(
+                    &ctx.base_url,
+                    &ctx.current_url,
+                    ctx.ws_client.clone(),
                     ctx.listen_key_manager.clone(),
                 )
                 .await
                 {
-                    continue;
-                }
-
-                reconnect_attempt = 0;
-            } else {
-                let config = ctx.reconnect_config.read().await;
-                if config.should_retry(reconnect_attempt) {
-                    let delay = config.calculate_delay(reconnect_attempt);
-                    drop(config);
-
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-
-                    if let Ok(()) = Self::reconnect(
-                        &ctx.base_url,
-                        &ctx.current_url,
-                        ctx.ws_client.clone(),
-                        ctx.listen_key_manager.clone(),
+                    ctx.connection_epoch
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    Self::resubscribe_all(
+                        &ctx.ws_client,
+                        &ctx.subscription_manager,
+                        &ctx.request_id,
                     )
-                    .await
-                    {
-                        Self::resubscribe_all(
-                            &ctx.ws_client,
-                            &ctx.subscription_manager,
-                            &ctx.request_id,
-                        )
-                        .await;
-                        reconnect_attempt = 0;
-                        continue;
-                    }
-                    reconnect_attempt += 1;
+                    .await;
+                    reconnect_attempt = 0;
                     continue;
                 }
-                ctx.is_connected
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                break;
+                reconnect_attempt += 1;
+                continue;
             }
+            ctx.is_connected
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            break;
         }
     }
 
@@ -407,15 +441,22 @@ impl MessageRouter {
         message: IngressJsonValue,
         subscription_manager: Arc<super::subscriptions::SubscriptionManager>,
         listen_key_manager: Option<Arc<super::listen_key::ListenKeyManager>>,
+        connection_epoch: u64,
     ) -> Result<()> {
         let stream_name = Self::extract_stream_name(&message)?;
 
         // Check for "data" field (Combined Stream format) and unwrap if present
-        let payload = if message.get("stream").is_some() && message.get("data").is_some() {
+        let mut payload = if message.get("stream").is_some() && message.get("data").is_some() {
             message.get("data").cloned().unwrap_or(message.clone())
         } else {
             message.clone()
         };
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "_ccxt_connection_epoch",
+                IngressJsonValue::from(connection_epoch),
+            );
+        }
 
         // Handle listenKeyExpired event
         if stream_name == "!userData" {
@@ -682,6 +723,57 @@ pub async fn handle_orderbook_delta(
         .entry(symbol.to_string())
         .or_insert_with(|| OrderBook::new(symbol.to_string(), timestamp));
 
+    let incoming_epoch = delta_message
+        .get("_ccxt_connection_epoch")
+        .and_then(JsonValueTrait::as_u64)
+        .unwrap_or_default();
+    if incoming_epoch > 0 {
+        let current_epoch = orderbook
+            .info
+            .get("_ccxt_connection_epoch")
+            .and_then(serde_json::Value::as_u64);
+        match current_epoch {
+            Some(current) if incoming_epoch < current => {
+                let stale = orderbook
+                    .info
+                    .get("_ccxt_stale_epoch_rejections")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default()
+                    + 1;
+                orderbook.info.insert(
+                    "_ccxt_stale_epoch_rejections".to_string(),
+                    serde_json::Value::from(stale),
+                );
+                tracing::warn!(
+                    symbol,
+                    current_epoch = current,
+                    incoming_epoch,
+                    stale_epoch_rejections = stale,
+                    "Rejected delayed Binance order-book frame from stale connection"
+                );
+                return Err(Error::invalid_request("STALE_EPOCH_IGNORED"));
+            }
+            Some(current) if incoming_epoch > current => {
+                orderbook.reset_for_resync();
+                orderbook.info.insert(
+                    "_ccxt_connection_epoch".to_string(),
+                    serde_json::Value::from(incoming_epoch),
+                );
+                orderbook.buffer_delta(delta);
+                return Err(Error::invalid_request(
+                    "RESYNC_NEEDED: Binance connection epoch changed",
+                ));
+            }
+            None => {
+                orderbook.info.insert(
+                    "_ccxt_connection_epoch".to_string(),
+                    serde_json::Value::from(incoming_epoch),
+                );
+            }
+            _ => {}
+        }
+    }
+
     if !orderbook.is_synced {
         orderbook.buffer_delta(delta);
         return Ok(());
@@ -788,7 +880,7 @@ mod tests {
             }
         });
 
-        MessageRouter::handle_message(message, manager, None)
+        MessageRouter::handle_message(message, manager, None, 7)
             .await
             .unwrap();
 
@@ -824,12 +916,63 @@ mod tests {
         });
 
         // This should succeed thanks to the fallback logic
-        MessageRouter::handle_message(message, manager, None)
+        MessageRouter::handle_message(message, manager, None, 7)
             .await
             .unwrap();
 
         let received = rx.recv().await.unwrap();
         assert_eq!(received["e"], "markPriceUpdate");
         assert_eq!(received["p"], "50000.00");
+    }
+
+    #[tokio::test]
+    async fn stale_connection_epoch_cannot_mutate_live_binance_book() {
+        let orderbooks = Mutex::new(HashMap::new());
+        let mut book = OrderBook::new("BTCUSDT".to_string(), 1_000);
+        book.reset_from_snapshot(
+            vec![OrderBookEntry::new(
+                Price::new("100".parse().unwrap()),
+                Amount::new("2".parse().unwrap()),
+            )],
+            vec![OrderBookEntry::new(
+                Price::new("101".parse().unwrap()),
+                Amount::new("3".parse().unwrap()),
+            )],
+            1_000,
+            Some(200),
+        );
+        book.info.insert(
+            "_ccxt_connection_epoch".to_string(),
+            serde_json::Value::from(11_u64),
+        );
+        orderbooks.lock().await.insert("BTCUSDT".to_string(), book);
+
+        let delayed = json!({
+            "e": "depthUpdate",
+            "E": 1_001,
+            "s": "BTCUSDT",
+            "U": 201,
+            "u": 201,
+            "b": [["100", "99"]],
+            "a": [["101", "0"]],
+            "_ccxt_connection_epoch": 10
+        });
+        let result = handle_orderbook_delta("BTCUSDT", &delayed, false, &orderbooks).await;
+        assert!(result.is_err());
+
+        let books = orderbooks.lock().await;
+        let current = books.get("BTCUSDT").unwrap();
+        assert_eq!(current.nonce, Some(200));
+        assert!(current.is_synced);
+        assert_eq!(current.bids[0].amount, Amount::new("2".parse().unwrap()));
+        assert_eq!(current.asks[0].amount, Amount::new("3".parse().unwrap()));
+        assert_eq!(
+            current.info["_ccxt_connection_epoch"],
+            serde_json::Value::from(11_u64)
+        );
+        assert_eq!(
+            current.info["_ccxt_stale_epoch_rejections"],
+            serde_json::Value::from(1_u64)
+        );
     }
 }

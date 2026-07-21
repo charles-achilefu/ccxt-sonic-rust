@@ -6,6 +6,11 @@
 
 use crate::okx::auth::OkxAuth;
 use crate::okx::parser::{parse_orderbook, parse_ticker, parse_trade};
+use crate::orderbook_assembler::OkxBookAssembler;
+use crate::ws_routing::{
+    VenueRouteBus, classify_okx, control_route, market_route, route_payload, routed_book_stream,
+    routed_flat_stream, routed_stream,
+};
 use ccxt_core::error::{Error, Result};
 use ccxt_core::json::JsonValue as Value;
 use ccxt_core::types::{
@@ -15,16 +20,14 @@ use ccxt_core::types::{
 };
 use ccxt_core::ws_client::{WsClient, WsConfig, WsConnectionState};
 use ccxt_core::ws_exchange::MessageStream;
-use futures::Stream;
+use ccxt_core::ws_router::{ProductType, RouteCategory, Venue};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use tokio::sync::{RwLock, mpsc};
-use tracing::{debug, warn};
+use tokio::sync::RwLock;
+use tracing::debug;
 
 /// Default ping interval for OKX WebSocket (25 seconds).
 /// OKX requires ping every 30 seconds, we use 25 for safety margin.
@@ -42,11 +45,29 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 10;
 pub struct OkxWs {
     /// WebSocket client instance.
     client: Arc<WsClient>,
+    /// Single-reader route-aware fan-out.
+    routes: Arc<VenueRouteBus>,
     /// Active subscriptions.
+    /// Non-authoritative compatibility mirror; replay is owned by `WsClient`.
     subscriptions: Arc<RwLock<Vec<String>>>,
 }
 
 impl OkxWs {
+    async fn send_once(&self, key: String, message: &serde_json::Value) -> Result<()> {
+        let mut unsubscribe = message.clone();
+        if let Some(object) = unsubscribe.as_object_mut() {
+            object.insert("op".into(), serde_json::Value::String("unsubscribe".into()));
+        }
+        self.client
+            .acquire_raw_subscription(key.clone(), message.clone(), Some(unsubscribe))
+            .await?;
+        let mut subscriptions = self.subscriptions.write().await;
+        if !subscriptions.contains(&key) {
+            subscriptions.push(key);
+        }
+        Ok(())
+    }
+
     /// Creates a new OKX WebSocket client.
     ///
     /// # Arguments
@@ -65,19 +86,28 @@ impl OkxWs {
             ..Default::default()
         };
 
+        let client = Arc::new(WsClient::new(config));
+        let routes = Arc::new(VenueRouteBus::new(
+            Arc::clone(&client),
+            classify_okx,
+            Venue::Okx,
+        ));
         Self {
-            client: Arc::new(WsClient::new(config)),
+            client,
+            routes,
             subscriptions: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
     /// Connects to the WebSocket server.
     pub async fn connect(&self) -> Result<()> {
-        self.client.connect().await
+        self.client.connect().await?;
+        self.routes.start().await
     }
 
     /// Disconnects from the WebSocket server.
     pub async fn disconnect(&self) -> Result<()> {
+        self.routes.stop().await;
         self.client.disconnect().await
     }
 
@@ -93,7 +123,7 @@ impl OkxWs {
 
     /// Receives the next message from the WebSocket.
     pub async fn receive(&self) -> Option<Value> {
-        self.client.receive().await
+        self.routes.receive_raw().await
     }
 
     /// Subscribes to a ticker stream.
@@ -113,12 +143,8 @@ impl OkxWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("ticker:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to multiple ticker streams.
@@ -127,34 +153,9 @@ impl OkxWs {
     ///
     /// * `symbols` - List of trading pair symbols (e.g., `["BTC-USDT", "ETH-USDT"]`)
     pub async fn subscribe_tickers(&self, symbols: &[String]) -> Result<()> {
-        let mut args = Vec::new();
         for symbol in symbols {
-            let mut arg_map = serde_json::Map::new();
-            arg_map.insert(
-                "channel".to_string(),
-                serde_json::Value::String("tickers".to_string()),
-            );
-            arg_map.insert(
-                "instId".to_string(),
-                serde_json::Value::String(symbol.clone()),
-            );
-            args.push(serde_json::Value::Object(arg_map));
+            self.subscribe_ticker(symbol).await?;
         }
-
-        // json! macro with literal values is infallible
-        #[allow(clippy::disallowed_methods)]
-        let msg = serde_json::json!({
-            "op": "subscribe",
-            "args": args
-        });
-
-        self.client.send_json(&msg).await?;
-
-        let mut subs = self.subscriptions.write().await;
-        for symbol in symbols {
-            subs.push(format!("ticker:{}", symbol));
-        }
-
         Ok(())
     }
 
@@ -175,59 +176,31 @@ impl OkxWs {
             self.connect().await?;
         }
 
-        // Subscribe to ticker channels
+        let symbols_owned: Vec<String> = symbols.to_vec();
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Spot,
+            "tickers",
+            None,
+            None,
+        ));
         self.subscribe_tickers(symbols).await?;
 
-        // Create channel for ticker updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Ticker>>>();
-        let symbols_owned: Vec<String> = symbols.to_vec();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter ticker updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a ticker message for ANY of our symbols
-                if let Some(arg) = msg.get("arg") {
-                    let channel = arg.get("channel").and_then(|c| c.as_str());
-                    let inst_id = arg.get("instId").and_then(|i| i.as_str());
-
-                    if channel == Some("tickers") {
-                        if let Some(id) = inst_id {
-                            let has_data = msg
-                                .get("data")
-                                .and_then(|d| d.as_array())
-                                .and_then(|arr| arr.first())
-                                .is_some();
-                            if has_data && symbols_owned.iter().any(|s| s == id) {
-                                match parse_ws_ticker(&msg, None) {
-                                    Ok(ticker) => {
-                                        if tx.send(Ok(vec![ticker])).is_err() {
-                                            break; // Receiver dropped
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if tx.send(Err(e)).is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        Ok(routed_stream(receiver, move |msg| {
+            let instrument = msg
+                .get("arg")
+                .and_then(|arg| arg.get("instId"))
+                .and_then(JsonValueTrait::as_str);
+            if instrument.is_some_and(|id| symbols_owned.iter().any(|symbol| symbol == id)) {
+                parse_ws_ticker(msg, None).map(|ticker| Some(vec![ticker]))
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
     /// * `depth` - Orderbook depth (5, 50, or 400)
     pub async fn subscribe_orderbook(&self, symbol: &str, depth: u32) -> Result<()> {
-        // OKX supports orderbook depths: books5, books, books50-l2
-        let channel = match depth {
-            d if d <= 5 => "books5",
-            d if d <= 50 => "books50-l2",
-            _ => "books",
-        };
+        let channel = okx_orderbook_channel(depth);
 
         // json! macro with literal values is infallible
         #[allow(clippy::disallowed_methods)]
@@ -239,12 +212,8 @@ impl OkxWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-
-        let sub_key = format!("orderbook:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        let sub_key = format!("orderbook:{depth}:{symbol}");
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to a trades stream.
@@ -263,12 +232,8 @@ impl OkxWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("trades:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to a kline/candlestick stream.
@@ -290,12 +255,8 @@ impl OkxWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("kline:{}:{}", symbol, interval);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Unsubscribes from a stream.
@@ -304,61 +265,20 @@ impl OkxWs {
     ///
     /// * `stream_name` - Stream identifier to unsubscribe from
     pub async fn unsubscribe(&self, stream_name: String) -> Result<()> {
-        // Parse stream name to determine channel and symbol
-        let parts: Vec<&str> = stream_name.split(':').collect();
-        if parts.len() < 2 {
-            return Err(Error::invalid_request(format!(
-                "Invalid stream name: {}",
-                stream_name
-            )));
-        }
-
-        let channel_type = parts[0];
-        let symbol = parts[1];
-
-        let channel = match channel_type {
-            "ticker" => "tickers".to_string(),
-            "orderbook" => "books5".to_string(),
-            "trades" => "trades".to_string(),
-            "kline" => {
-                if parts.len() >= 3 {
-                    format!("candle{}", parts[2])
-                } else {
-                    return Err(Error::invalid_request(
-                        "Kline unsubscribe requires interval",
-                    ));
-                }
-            }
-            _ => {
-                return Err(Error::invalid_request(format!(
-                    "Unknown channel: {}",
-                    channel_type
-                )));
-            }
-        };
-
-        // json! macro with literal values is infallible
-        #[allow(clippy::disallowed_methods)]
-        let msg = serde_json::json!({
-            "op": "unsubscribe",
-            "args": [{
-                "channel": channel,
-                "instId": symbol
-            }]
-        });
-
-        self.client.send_json(&msg).await?;
-
-        // Remove from subscriptions
+        self.client.release_subscription(&stream_name).await?;
         let mut subs = self.subscriptions.write().await;
         subs.retain(|s| s != &stream_name);
-
         Ok(())
     }
 
     /// Returns the list of active subscriptions.
+    #[allow(clippy::unused_async)]
     pub async fn subscriptions(&self) -> Vec<String> {
-        self.subscriptions.read().await.clone()
+        self.client
+            .subscription_diagnostics()
+            .into_iter()
+            .map(|diagnostic| diagnostic.key)
+            .collect()
     }
 
     /// Watches ticker updates for a symbol.
@@ -383,36 +303,23 @@ impl OkxWs {
             self.connect().await?;
         }
 
-        // Subscribe to ticker channel
+        let symbol_owned = symbol.to_string();
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Spot,
+            "tickers",
+            Some(symbol),
+            None,
+        ));
         self.subscribe_ticker(symbol).await?;
 
-        // Create channel for ticker updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Ticker>>();
-        let symbol_owned = symbol.to_string();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter ticker updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a ticker message for our symbol
-                if is_ticker_message(&msg, &symbol_owned) {
-                    match parse_ws_ticker(&msg, market.as_ref()) {
-                        Ok(ticker) => {
-                            if tx.send(Ok(ticker)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        Ok(routed_stream(receiver, move |msg| {
+            if is_ticker_message(msg, &symbol_owned) {
+                parse_ws_ticker(msg, market.as_ref()).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
 
     /// Watches order book updates for a symbol.
@@ -437,38 +344,23 @@ impl OkxWs {
             self.connect().await?;
         }
 
-        // Subscribe to orderbook channel
         let depth = limit.unwrap_or(5);
+        let channel = okx_orderbook_channel(depth);
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Spot,
+            channel,
+            Some(symbol),
+            channel
+                .strip_prefix("books")
+                .and_then(|value| value.parse().ok()),
+        ));
         self.subscribe_orderbook(symbol, depth).await?;
-
-        // Create channel for orderbook updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<OrderBook>>();
         let symbol_owned = symbol.to_string();
         let unified_symbol = format_unified_symbol(&symbol_owned);
-        let client = Arc::clone(&self.client);
+        let assembler = OkxBookAssembler::new(unified_symbol, channel);
 
-        // Spawn task to process messages and filter orderbook updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is an orderbook message for our symbol
-                if is_orderbook_message(&msg, &symbol_owned) {
-                    match parse_ws_orderbook(&msg, unified_symbol.clone()) {
-                        Ok(orderbook) => {
-                            if tx.send(Ok(orderbook)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        Ok(routed_book_stream(receiver, assembler))
     }
 
     /// Watches trade updates for a symbol.
@@ -493,36 +385,23 @@ impl OkxWs {
             self.connect().await?;
         }
 
-        // Subscribe to trades channel
+        let symbol_owned = symbol.to_string();
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Spot,
+            "trades",
+            Some(symbol),
+            None,
+        ));
         self.subscribe_trades(symbol).await?;
 
-        // Create channel for trade updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Trade>>>();
-        let symbol_owned = symbol.to_string();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter trade updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a trade message for our symbol
-                if is_trade_message(&msg, &symbol_owned) {
-                    match parse_ws_trades(&msg, market.as_ref()) {
-                        Ok(trades) => {
-                            if tx.send(Ok(trades)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        Ok(routed_stream(receiver, move |msg| {
+            if is_trade_message(msg, &symbol_owned) {
+                parse_ws_trades(msg, market.as_ref()).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
 
     // ========================================================================
@@ -546,6 +425,12 @@ impl OkxWs {
     ///
     /// The signature is: HMAC-SHA256(timestamp + "GET" + "/users/self/verify", secret)
     pub async fn login(&self, auth: &OkxAuth) -> Result<()> {
+        self.routes.start().await?;
+        let mut receiver = self.routes.subscribe(control_route(
+            Venue::Okx,
+            RouteCategory::SubscriptionAck,
+            "login",
+        ));
         let timestamp = (chrono::Utc::now().timestamp_millis() / 1000).to_string();
         let sign = auth.sign(&timestamp, "GET", "/users/self/verify", "");
 
@@ -562,35 +447,29 @@ impl OkxWs {
 
         self.client.send_json(&msg).await?;
 
-        // Wait for login response
-        let timeout = tokio::time::Duration::from_secs(10);
-        let start = tokio::time::Instant::now();
-
-        while start.elapsed() < timeout {
-            if let Some(resp) = self.client.receive().await {
-                if let Some(event) = resp.get("event").and_then(|e| e.as_str()) {
-                    if event == "login" {
-                        let code = resp.get("code").and_then(|c| c.as_str()).unwrap_or("1");
-                        if code == "0" {
-                            debug!("OKX WebSocket login successful");
-                            return Ok(());
-                        }
-                        let msg_text = resp
-                            .get("msg")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("Unknown error");
-                        return Err(Error::authentication(format!(
-                            "OKX WebSocket login failed: {} (code: {})",
-                            msg_text, code
-                        )));
-                    }
-                }
-            }
+        let event = tokio::time::timeout(tokio::time::Duration::from_secs(10), receiver.recv())
+            .await
+            .map_err(|_| Error::authentication("OKX WebSocket login response timed out"))?
+            .map_err(|error| Error::network(format!("OKX login route failed: {error:?}")))?;
+        let envelope = route_payload(event)?
+            .ok_or_else(|| Error::authentication("Unexpected OKX login response"))?;
+        let code = envelope
+            .payload
+            .get("code")
+            .and_then(JsonValueTrait::as_str)
+            .unwrap_or("1");
+        if code == "0" {
+            debug!("OKX WebSocket login successful");
+            return Ok(());
         }
-
-        Err(Error::authentication(
-            "OKX WebSocket login timed out waiting for response",
-        ))
+        let message = envelope
+            .payload
+            .get("msg")
+            .and_then(JsonValueTrait::as_str)
+            .unwrap_or("Unknown error");
+        Err(Error::authentication(format!(
+            "OKX WebSocket login failed: {message} (code: {code})"
+        )))
     }
 
     /// Subscribes to the orders channel (private).
@@ -613,11 +492,8 @@ impl OkxWs {
             "args": [serde_json::Value::Object(arg)]
         });
 
-        self.client.send_json(&msg).await?;
-
-        self.subscriptions.write().await.push("orders".to_string());
-
-        Ok(())
+        self.send_once(format!("orders:{}", inst_type.unwrap_or("ANY")), &msg)
+            .await
     }
 
     /// Subscribes to the account channel (private).
@@ -632,11 +508,7 @@ impl OkxWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-
-        self.subscriptions.write().await.push("account".to_string());
-
-        Ok(())
+        self.send_once("account".to_string(), &msg).await
     }
 
     /// Watches balance updates via the private WebSocket.
@@ -647,32 +519,21 @@ impl OkxWs {
             self.connect().await?;
         }
 
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Private,
+            "account",
+            None,
+            None,
+        ));
         self.subscribe_account().await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Balance>>();
-        let client = Arc::clone(&self.client);
-
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                if is_account_message(&msg) {
-                    match parse_ws_balance(&msg) {
-                        Ok(balance) => {
-                            if tx.send(Ok(balance)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "Failed to parse OKX balance update");
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        Ok(routed_stream(receiver, |message| {
+            if is_account_message(message) {
+                parse_ws_balance(message).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
 
     /// Watches order updates via the private WebSocket.
@@ -686,46 +547,34 @@ impl OkxWs {
             self.connect().await?;
         }
 
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Private,
+            "orders",
+            None,
+            None,
+        ));
         self.subscribe_orders(None).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Order>>();
-        let client = Arc::clone(&self.client);
-
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                if is_orders_message(&msg) {
-                    if let Some(data_array) = msg.get("data").and_then(|d| d.as_array()) {
-                        for data in data_array {
-                            // Apply symbol filter if specified
-                            if let Some(ref filter) = symbol_filter {
-                                let inst_id =
-                                    data.get("instId").and_then(|i| i.as_str()).unwrap_or("");
-                                let unified = inst_id.replace('-', "/");
-                                if unified != *filter && inst_id != filter.as_str() {
-                                    continue;
-                                }
-                            }
-
-                            match parse_ws_order(data) {
-                                Ok(order) => {
-                                    if tx.send(Ok(order)).is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!(error = %e, "Failed to parse OKX order update");
-                                    if tx.send(Err(e)).is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                        }
+        Ok(routed_flat_stream(receiver, move |message| {
+            let mut orders = Vec::new();
+            if let Some(data) = message.get("data").and_then(|value| value.as_array()) {
+                for item in data {
+                    let instrument = item
+                        .get("instId")
+                        .and_then(JsonValueTrait::as_str)
+                        .unwrap_or("");
+                    let unified = instrument.replace('-', "/");
+                    if symbol_filter
+                        .as_ref()
+                        .is_some_and(|filter| unified != *filter && instrument != filter)
+                    {
+                        continue;
                     }
+                    orders.push(parse_ws_order(item)?);
                 }
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+            Ok(orders)
+        }))
     }
 
     /// Watches trade fills via the private WebSocket (orders channel).
@@ -740,86 +589,55 @@ impl OkxWs {
             self.connect().await?;
         }
 
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Okx,
+            ProductType::Private,
+            "orders",
+            None,
+            None,
+        ));
         self.subscribe_orders(None).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Trade>>();
-        let client = Arc::clone(&self.client);
-
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                if is_orders_message(&msg) {
-                    if let Some(data_array) = msg.get("data").and_then(|d| d.as_array()) {
-                        for data in data_array {
-                            // Only emit trades for filled/partially filled orders
-                            let fill_sz = data
-                                .get("fillSz")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok())
-                                .unwrap_or(0.0);
-
-                            if fill_sz <= 0.0 {
-                                continue;
-                            }
-
-                            // Apply symbol filter
-                            if let Some(ref filter) = symbol_filter {
-                                let inst_id =
-                                    data.get("instId").and_then(|i| i.as_str()).unwrap_or("");
-                                let unified = inst_id.replace('-', "/");
-                                if unified != *filter && inst_id != filter.as_str() {
-                                    continue;
-                                }
-                            }
-
-                            match parse_ws_my_trade(data) {
-                                Ok(trade) => {
-                                    if tx.send(Ok(trade)).is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!(error = %e, "Failed to parse OKX trade update");
-                                    if tx.send(Err(e)).is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                        }
+        Ok(routed_flat_stream(receiver, move |message| {
+            let mut trades = Vec::new();
+            if let Some(data) = message.get("data").and_then(|value| value.as_array()) {
+                for item in data {
+                    let fill_size = item
+                        .get("fillSz")
+                        .and_then(JsonValueTrait::as_str)
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    if fill_size <= 0.0 {
+                        continue;
                     }
+                    let instrument = item
+                        .get("instId")
+                        .and_then(JsonValueTrait::as_str)
+                        .unwrap_or("");
+                    let unified = instrument.replace('-', "/");
+                    if symbol_filter
+                        .as_ref()
+                        .is_some_and(|filter| unified != *filter && instrument != filter)
+                    {
+                        continue;
+                    }
+                    trades.push(parse_ws_my_trade(item)?);
                 }
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
-    }
-}
-
-// ============================================================================
-// Stream Wrapper
-// ============================================================================
-
-/// A stream wrapper that converts an mpsc receiver into a futures Stream.
-struct ReceiverStream<T> {
-    receiver: mpsc::UnboundedReceiver<T>,
-}
-
-impl<T> ReceiverStream<T> {
-    fn new(receiver: mpsc::UnboundedReceiver<T>) -> Self {
-        Self { receiver }
-    }
-}
-
-impl<T> Stream for ReceiverStream<T> {
-    type Item = T;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(cx)
+            Ok(trades)
+        }))
     }
 }
 
 // ============================================================================
 // Message Type Detection Helpers
 // ============================================================================
+
+fn okx_orderbook_channel(depth: u32) -> &'static str {
+    match depth {
+        0..=5 => "books5",
+        _ => "books",
+    }
+}
 
 /// Check if a WebSocket message is a ticker message for the given symbol.
 fn is_ticker_message(msg: &Value, symbol: &str) -> bool {
@@ -840,6 +658,7 @@ fn is_ticker_message(msg: &Value, symbol: &str) -> bool {
 }
 
 /// Check if a WebSocket message is an orderbook message for the given symbol.
+#[cfg(test)]
 fn is_orderbook_message(msg: &Value, symbol: &str) -> bool {
     // OKX V5 WebSocket orderbook format:
     // {"arg":{"channel":"books5","instId":"BTC-USDT"},"data":[{...}]}
@@ -952,15 +771,6 @@ pub fn parse_ws_trades(msg: &Value, market: Option<&Market>) -> Result<Vec<Trade
 fn is_account_message(msg: &Value) -> bool {
     if let Some(arg) = msg.get("arg") {
         arg.get("channel").and_then(|c| c.as_str()) == Some("account")
-    } else {
-        false
-    }
-}
-
-/// Check if a WebSocket message is an orders update.
-fn is_orders_message(msg: &Value) -> bool {
-    if let Some(arg) = msg.get("arg") {
-        arg.get("channel").and_then(|c| c.as_str()) == Some("orders")
     } else {
         false
     }

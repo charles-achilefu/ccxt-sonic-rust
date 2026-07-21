@@ -124,6 +124,7 @@ pub mod traits;
 pub mod types;
 pub mod ws_client;
 pub mod ws_exchange;
+pub mod ws_router;
 
 // Test utilities (available in dev-dependencies context)
 #[cfg(any(test, feature = "test-utils", debug_assertions))]

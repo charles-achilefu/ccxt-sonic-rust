@@ -86,13 +86,13 @@ fn test_resync_rate_limiting() {
     );
 
     assert!(
-        orderbook.should_resync(base_time + 1000),
-        "Should allow resync after 1 second"
+        !orderbook.should_resync(base_time + 4999),
+        "Should remain rate-limited before five seconds"
     );
 
     assert!(
-        orderbook.should_resync(base_time + 2000),
-        "Should allow resync after 2 seconds"
+        orderbook.should_resync(base_time + 5000),
+        "Should allow resync at five seconds"
     );
 }
 

@@ -6,6 +6,11 @@
 
 use crate::bitget::auth::BitgetAuth;
 use crate::bitget::parser::{parse_orderbook, parse_ticker, parse_trade};
+use crate::orderbook_assembler::BitgetBookAssembler;
+use crate::ws_routing::{
+    VenueRouteBus, classify_bitget, control_route, market_route, route_payload, routed_book_stream,
+    routed_flat_stream, routed_stream,
+};
 use ccxt_core::error::{Error, Result};
 use ccxt_core::json::JsonValue as Value;
 use ccxt_core::types::{
@@ -15,16 +20,14 @@ use ccxt_core::types::{
 };
 use ccxt_core::ws_client::{WsClient, WsConfig, WsConnectionState};
 use ccxt_core::ws_exchange::MessageStream;
-use futures::Stream;
+use ccxt_core::ws_router::{ProductType, RouteCategory, Venue};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromStr;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use tokio::sync::{RwLock, mpsc};
-use tracing::{debug, warn};
+use tokio::sync::RwLock;
+use tracing::debug;
 
 /// Default ping interval for Bitget WebSocket (30 seconds).
 const DEFAULT_PING_INTERVAL_MS: u64 = 30000;
@@ -41,11 +44,29 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 10;
 pub struct BitgetWs {
     /// WebSocket client instance.
     client: Arc<WsClient>,
+    /// Single-reader route-aware fan-out.
+    routes: Arc<VenueRouteBus>,
     /// Active subscriptions.
+    /// Non-authoritative compatibility mirror; replay is owned by `WsClient`.
     subscriptions: Arc<RwLock<Vec<String>>>,
 }
 
 impl BitgetWs {
+    async fn send_once(&self, key: String, message: &serde_json::Value) -> Result<()> {
+        let mut unsubscribe = message.clone();
+        if let Some(object) = unsubscribe.as_object_mut() {
+            object.insert("op".into(), serde_json::Value::String("unsubscribe".into()));
+        }
+        self.client
+            .acquire_raw_subscription(key.clone(), message.clone(), Some(unsubscribe))
+            .await?;
+        let mut subscriptions = self.subscriptions.write().await;
+        if !subscriptions.contains(&key) {
+            subscriptions.push(key);
+        }
+        Ok(())
+    }
+
     /// Creates a new Bitget WebSocket client.
     ///
     /// # Arguments
@@ -64,19 +85,28 @@ impl BitgetWs {
             ..Default::default()
         };
 
+        let client = Arc::new(WsClient::new(config));
+        let routes = Arc::new(VenueRouteBus::new(
+            Arc::clone(&client),
+            classify_bitget,
+            Venue::Bitget,
+        ));
         Self {
-            client: Arc::new(WsClient::new(config)),
+            client,
+            routes,
             subscriptions: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
     /// Connects to the WebSocket server.
     pub async fn connect(&self) -> Result<()> {
-        self.client.connect().await
+        self.client.connect().await?;
+        self.routes.start().await
     }
 
     /// Disconnects from the WebSocket server.
     pub async fn disconnect(&self) -> Result<()> {
+        self.routes.stop().await;
         self.client.disconnect().await
     }
 
@@ -92,7 +122,7 @@ impl BitgetWs {
 
     /// Receives the next message from the WebSocket.
     pub async fn receive(&self) -> Option<Value> {
-        self.client.receive().await
+        self.routes.receive_raw().await
     }
 
     /// Subscribes to a ticker stream.
@@ -124,12 +154,8 @@ impl BitgetWs {
         msg_map.insert("args".to_string(), args);
         let msg = serde_json::Value::Object(msg_map);
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("ticker:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to multiple ticker streams.
@@ -138,39 +164,9 @@ impl BitgetWs {
     ///
     /// * `symbols` - List of trading pair symbols (e.g., `["BTCUSDT", "ETHUSDT"]`)
     pub async fn subscribe_tickers(&self, symbols: &[String]) -> Result<()> {
-        let mut args = Vec::new();
         for symbol in symbols {
-            let mut arg_map = serde_json::Map::new();
-            arg_map.insert(
-                "instType".to_string(),
-                serde_json::Value::String("SPOT".to_string()),
-            );
-            arg_map.insert(
-                "channel".to_string(),
-                serde_json::Value::String("ticker".to_string()),
-            );
-            arg_map.insert(
-                "instId".to_string(),
-                serde_json::Value::String(symbol.clone()),
-            );
-            args.push(serde_json::Value::Object(arg_map));
+            self.subscribe_ticker(symbol).await?;
         }
-
-        let mut msg_map = serde_json::Map::new();
-        msg_map.insert(
-            "op".to_string(),
-            serde_json::Value::String("subscribe".to_string()),
-        );
-        msg_map.insert("args".to_string(), serde_json::Value::Array(args));
-        let msg = serde_json::Value::Object(msg_map);
-
-        self.client.send_json(&msg).await?;
-
-        let mut subs = self.subscriptions.write().await;
-        for symbol in symbols {
-            subs.push(format!("ticker:{}", symbol));
-        }
-
         Ok(())
     }
 
@@ -191,53 +187,27 @@ impl BitgetWs {
             self.connect().await?;
         }
 
-        // Subscribe to ticker channels
+        let streams: Vec<_> = symbols
+            .iter()
+            .map(|symbol| {
+                let receiver = self.routes.subscribe(market_route(
+                    Venue::Bitget,
+                    ProductType::Spot,
+                    "ticker",
+                    Some(symbol),
+                    None,
+                ));
+                routed_stream(receiver, |message| {
+                    parse_ws_ticker(message, None).map(|ticker| Some(vec![ticker]))
+                })
+            })
+            .collect();
         self.subscribe_tickers(symbols).await?;
-
-        // Create channel for ticker updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Ticker>>>();
-        let symbols_owned: Vec<String> = symbols.to_vec();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter ticker updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a ticker message for ANY of our symbols
-                if let Some(arg) = msg.get("arg") {
-                    let channel = arg.get("channel").and_then(|c| c.as_str());
-                    let inst_id = arg.get("instId").and_then(|i| i.as_str());
-
-                    if channel == Some("ticker") {
-                        if let Some(id) = inst_id {
-                            if symbols_owned.iter().any(|s| s == id) {
-                                match parse_ws_ticker(&msg, None) {
-                                    Ok(ticker) => {
-                                        if tx.send(Ok(vec![ticker])).is_err() {
-                                            break; // Receiver dropped
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if tx.send(Err(e)).is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        Ok(Box::pin(futures::stream::select_all(streams)))
     }
     /// * `depth` - Orderbook depth (5, 15, or default)
     pub async fn subscribe_orderbook(&self, symbol: &str, depth: u32) -> Result<()> {
-        let channel = match depth {
-            5 => "books5",
-            15 => "books15",
-            _ => "books",
-        };
+        let channel = bitget_orderbook_channel(depth);
 
         let mut arg_map = serde_json::Map::new();
         arg_map.insert(
@@ -262,12 +232,8 @@ impl BitgetWs {
         msg_map.insert("args".to_string(), args);
         let msg = serde_json::Value::Object(msg_map);
 
-        self.client.send_json(&msg).await?;
-
-        let sub_key = format!("orderbook:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        let sub_key = format!("orderbook:{channel}:{symbol}");
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to a trades stream.
@@ -299,12 +265,8 @@ impl BitgetWs {
         msg_map.insert("args".to_string(), args);
         let msg = serde_json::Value::Object(msg_map);
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("trades:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to a kline/candlestick stream.
@@ -339,12 +301,8 @@ impl BitgetWs {
         msg_map.insert("args".to_string(), args);
         let msg = serde_json::Value::Object(msg_map);
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("kline:{}:{}", symbol, interval);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Unsubscribes from a stream.
@@ -353,105 +311,20 @@ impl BitgetWs {
     ///
     /// * `stream_name` - Stream identifier to unsubscribe from
     pub async fn unsubscribe(&self, stream_name: String) -> Result<()> {
-        // Parse stream name to determine channel and symbol
-        let parts: Vec<&str> = stream_name.split(':').collect();
-        if parts.len() < 2 {
-            return Err(Error::invalid_request(format!(
-                "Invalid stream name: {}",
-                stream_name
-            )));
-        }
-
-        let channel = parts[0];
-        let symbol = parts[1];
-
-        let bitget_channel = match channel {
-            "ticker" => "ticker",
-            "orderbook" => "books",
-            "trades" => "trade",
-            "kline" => {
-                if parts.len() >= 3 {
-                    // For kline, we need the interval
-                    return self.unsubscribe_kline(symbol, parts[2]).await;
-                }
-                return Err(Error::invalid_request(
-                    "Kline unsubscribe requires interval",
-                ));
-            }
-            _ => channel,
-        };
-
-        let mut arg_map = serde_json::Map::new();
-        arg_map.insert(
-            "instType".to_string(),
-            serde_json::Value::String("SPOT".to_string()),
-        );
-        arg_map.insert(
-            "channel".to_string(),
-            serde_json::Value::String(bitget_channel.to_string()),
-        );
-        arg_map.insert(
-            "instId".to_string(),
-            serde_json::Value::String(symbol.to_string()),
-        );
-        let args = serde_json::Value::Array(vec![serde_json::Value::Object(arg_map)]);
-
-        let mut msg_map = serde_json::Map::new();
-        msg_map.insert(
-            "op".to_string(),
-            serde_json::Value::String("unsubscribe".to_string()),
-        );
-        msg_map.insert("args".to_string(), args);
-        let msg = serde_json::Value::Object(msg_map);
-
-        self.client.send_json(&msg).await?;
-
-        // Remove from subscriptions
+        self.client.release_subscription(&stream_name).await?;
         let mut subs = self.subscriptions.write().await;
         subs.retain(|s| s != &stream_name);
-
-        Ok(())
-    }
-
-    /// Unsubscribes from a kline stream.
-    async fn unsubscribe_kline(&self, symbol: &str, interval: &str) -> Result<()> {
-        let channel = format!("candle{}", interval);
-
-        let mut arg_map = serde_json::Map::new();
-        arg_map.insert(
-            "instType".to_string(),
-            serde_json::Value::String("SPOT".to_string()),
-        );
-        arg_map.insert(
-            "channel".to_string(),
-            serde_json::Value::String(channel.clone()),
-        );
-        arg_map.insert(
-            "instId".to_string(),
-            serde_json::Value::String(symbol.to_string()),
-        );
-        let args = serde_json::Value::Array(vec![serde_json::Value::Object(arg_map)]);
-
-        let mut msg_map = serde_json::Map::new();
-        msg_map.insert(
-            "op".to_string(),
-            serde_json::Value::String("unsubscribe".to_string()),
-        );
-        msg_map.insert("args".to_string(), args);
-        let msg = serde_json::Value::Object(msg_map);
-
-        self.client.send_json(&msg).await?;
-
-        let sub_key = format!("kline:{}:{}", symbol, interval);
-        let mut subs = self.subscriptions.write().await;
-        subs.retain(|s| s != &sub_key);
-
         Ok(())
     }
 
     /// Returns the list of active subscriptions.
+    #[allow(clippy::unused_async)]
     pub async fn subscriptions(&self) -> Vec<String> {
-        self.subscriptions.read().await.clone()
+        self.client
+            .subscription_diagnostics()
+            .into_iter()
+            .map(|diagnostic| diagnostic.key)
+            .collect()
     }
 
     // ==================== Private WebSocket Methods ====================
@@ -461,6 +334,12 @@ impl BitgetWs {
     /// Bitget WS login uses the same HMAC-SHA256 signing as REST API:
     /// sign(timestamp + "GET" + "/user/verify", secret)
     pub async fn login(&self, auth: &BitgetAuth) -> Result<()> {
+        self.routes.start().await?;
+        let mut receiver = self.routes.subscribe(control_route(
+            Venue::Bitget,
+            RouteCategory::SubscriptionAck,
+            "login",
+        ));
         let timestamp = (chrono::Utc::now().timestamp_millis() / 1000).to_string();
         let sign = auth.sign(&timestamp, "GET", "/user/verify", "");
 
@@ -477,35 +356,29 @@ impl BitgetWs {
 
         self.client.send_json(&msg).await?;
 
-        // Wait for login response
-        let timeout = tokio::time::Duration::from_secs(10);
-        let start = tokio::time::Instant::now();
-
-        while start.elapsed() < timeout {
-            if let Some(resp) = self.client.receive().await {
-                if let Some(event) = resp.get("event").and_then(|e| e.as_str()) {
-                    if event == "login" {
-                        let code = resp.get("code").and_then(|c| c.as_str()).unwrap_or("1");
-                        if code == "0" {
-                            debug!("Bitget WebSocket login successful");
-                            return Ok(());
-                        }
-                        let msg_text = resp
-                            .get("msg")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("Unknown error");
-                        return Err(Error::authentication(format!(
-                            "Bitget WebSocket login failed: {} (code: {})",
-                            msg_text, code
-                        )));
-                    }
-                }
-            }
+        let event = tokio::time::timeout(tokio::time::Duration::from_secs(10), receiver.recv())
+            .await
+            .map_err(|_| Error::authentication("Bitget WebSocket login response timed out"))?
+            .map_err(|error| Error::network(format!("Bitget login route failed: {error:?}")))?;
+        let envelope = route_payload(event)?
+            .ok_or_else(|| Error::authentication("Unexpected Bitget login response"))?;
+        let code = envelope
+            .payload
+            .get("code")
+            .and_then(JsonValueTrait::as_str)
+            .unwrap_or("1");
+        if code == "0" {
+            debug!("Bitget WebSocket login successful");
+            return Ok(());
         }
-
-        Err(Error::authentication(
-            "Bitget WebSocket login timed out waiting for response",
-        ))
+        let message = envelope
+            .payload
+            .get("msg")
+            .and_then(JsonValueTrait::as_str)
+            .unwrap_or("Unknown error");
+        Err(Error::authentication(format!(
+            "Bitget WebSocket login failed: {message} (code: {code})"
+        )))
     }
 
     /// Subscribes to the orders channel (private).
@@ -524,9 +397,7 @@ impl BitgetWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-        self.subscriptions.write().await.push("orders".to_string());
-        Ok(())
+        self.send_once(format!("orders:{inst_type}"), &msg).await
     }
 
     /// Subscribes to the account channel (private).
@@ -543,9 +414,7 @@ impl BitgetWs {
             }]
         });
 
-        self.client.send_json(&msg).await?;
-        self.subscriptions.write().await.push("account".to_string());
-        Ok(())
+        self.send_once("account".to_string(), &msg).await
     }
 
     /// Watches balance updates via the private WebSocket.
@@ -556,32 +425,21 @@ impl BitgetWs {
             self.connect().await?;
         }
 
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bitget,
+            ProductType::Private,
+            "account",
+            None,
+            None,
+        ));
         self.subscribe_account().await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Balance>>();
-        let client = Arc::clone(&self.client);
-
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                if is_account_message(&msg) {
-                    match parse_ws_balance(&msg) {
-                        Ok(balance) => {
-                            if tx.send(Ok(balance)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "Failed to parse Bitget balance update");
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        Ok(routed_stream(receiver, |message| {
+            if is_account_message(message) {
+                parse_ws_balance(message).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
 
     /// Watches order updates via the private WebSocket.
@@ -595,46 +453,34 @@ impl BitgetWs {
             self.connect().await?;
         }
 
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bitget,
+            ProductType::Private,
+            "orders",
+            None,
+            None,
+        ));
         self.subscribe_orders(None).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Order>>();
-        let client = Arc::clone(&self.client);
-
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                if is_orders_message(&msg) {
-                    if let Some(data_array) = msg.get("data").and_then(|d| d.as_array()) {
-                        for data in data_array {
-                            // Apply symbol filter if specified
-                            if let Some(ref filter) = symbol_filter {
-                                let inst_id =
-                                    data.get("instId").and_then(|i| i.as_str()).unwrap_or("");
-                                let unified = format_unified_symbol(inst_id);
-                                if unified != *filter && inst_id != filter.as_str() {
-                                    continue;
-                                }
-                            }
-
-                            match parse_ws_order(data) {
-                                Ok(order) => {
-                                    if tx.send(Ok(order)).is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!(error = %e, "Failed to parse Bitget order update");
-                                    if tx.send(Err(e)).is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                        }
+        Ok(routed_flat_stream(receiver, move |message| {
+            let mut orders = Vec::new();
+            if let Some(data) = message.get("data").and_then(|value| value.as_array()) {
+                for item in data {
+                    let instrument = item
+                        .get("instId")
+                        .and_then(JsonValueTrait::as_str)
+                        .unwrap_or("");
+                    let unified = format_unified_symbol(instrument);
+                    if symbol_filter
+                        .as_ref()
+                        .is_some_and(|filter| unified != *filter && instrument != filter)
+                    {
+                        continue;
                     }
+                    orders.push(parse_ws_order(item)?);
                 }
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+            Ok(orders)
+        }))
     }
 
     /// Watches trade fills via the private WebSocket (orders channel).
@@ -649,58 +495,43 @@ impl BitgetWs {
             self.connect().await?;
         }
 
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bitget,
+            ProductType::Private,
+            "orders",
+            None,
+            None,
+        ));
         self.subscribe_orders(None).await?;
-
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Trade>>();
-        let client = Arc::clone(&self.client);
-
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                if is_orders_message(&msg) {
-                    if let Some(data_array) = msg.get("data").and_then(|d| d.as_array()) {
-                        for data in data_array {
-                            // Only emit trades for filled/partially filled orders
-                            let fill_sz = data
-                                .get("fillSz")
-                                .or_else(|| data.get("baseVolume"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok())
-                                .unwrap_or(0.0);
-
-                            if fill_sz <= 0.0 {
-                                continue;
-                            }
-
-                            // Apply symbol filter
-                            if let Some(ref filter) = symbol_filter {
-                                let inst_id =
-                                    data.get("instId").and_then(|i| i.as_str()).unwrap_or("");
-                                let unified = format_unified_symbol(inst_id);
-                                if unified != *filter && inst_id != filter.as_str() {
-                                    continue;
-                                }
-                            }
-
-                            match parse_ws_my_trade(data) {
-                                Ok(trade) => {
-                                    if tx.send(Ok(trade)).is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!(error = %e, "Failed to parse Bitget trade update");
-                                    if tx.send(Err(e)).is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                        }
+        Ok(routed_flat_stream(receiver, move |message| {
+            let mut trades = Vec::new();
+            if let Some(data) = message.get("data").and_then(|value| value.as_array()) {
+                for item in data {
+                    let fill_size = item
+                        .get("fillSz")
+                        .or_else(|| item.get("baseVolume"))
+                        .and_then(JsonValueTrait::as_str)
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    if fill_size <= 0.0 {
+                        continue;
                     }
+                    let instrument = item
+                        .get("instId")
+                        .and_then(JsonValueTrait::as_str)
+                        .unwrap_or("");
+                    let unified = format_unified_symbol(instrument);
+                    if symbol_filter
+                        .as_ref()
+                        .is_some_and(|filter| unified != *filter && instrument != filter)
+                    {
+                        continue;
+                    }
+                    trades.push(parse_ws_my_trade(item)?);
                 }
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+            Ok(trades)
+        }))
     }
 
     /// Watches ticker updates for a symbol.
@@ -745,36 +576,22 @@ impl BitgetWs {
             self.connect().await?;
         }
 
-        // Subscribe to ticker channel
-        self.subscribe_ticker(symbol).await?;
-
-        // Create channel for ticker updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Ticker>>();
         let symbol_owned = symbol.to_string();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter ticker updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a ticker message for our symbol
-                if is_ticker_message(&msg, &symbol_owned) {
-                    match parse_ws_ticker(&msg, market.as_ref()) {
-                        Ok(ticker) => {
-                            if tx.send(Ok(ticker)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bitget,
+            ProductType::Spot,
+            "ticker",
+            Some(symbol),
+            None,
+        ));
+        self.subscribe_ticker(symbol).await?;
+        Ok(routed_stream(receiver, move |message| {
+            if is_ticker_message(message, &symbol_owned) {
+                parse_ws_ticker(message, market.as_ref()).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
 
     /// Watches order book updates for a symbol.
@@ -784,7 +601,7 @@ impl BitgetWs {
     /// # Arguments
     ///
     /// * `symbol` - Trading pair symbol (e.g., "BTCUSDT")
-    /// * `limit` - Optional depth limit (5, 15, or full depth)
+    /// * `limit` - Optional depth limit (1, 5, 50, or full depth)
     ///
     /// # Returns
     ///
@@ -819,38 +636,22 @@ impl BitgetWs {
             self.connect().await?;
         }
 
-        // Subscribe to orderbook channel
-        let depth = limit.unwrap_or(15);
+        let depth = limit.unwrap_or(50);
+        let channel = bitget_orderbook_channel(depth);
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bitget,
+            ProductType::Spot,
+            channel,
+            Some(symbol),
+            channel
+                .strip_prefix("books")
+                .and_then(|value| value.parse().ok()),
+        ));
         self.subscribe_orderbook(symbol, depth).await?;
-
-        // Create channel for orderbook updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<OrderBook>>();
         let symbol_owned = symbol.to_string();
         let unified_symbol = format_unified_symbol(&symbol_owned);
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter orderbook updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is an orderbook message for our symbol
-                if is_orderbook_message(&msg, &symbol_owned) {
-                    match parse_ws_orderbook(&msg, unified_symbol.clone()) {
-                        Ok(orderbook) => {
-                            if tx.send(Ok(orderbook)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        let assembler = BitgetBookAssembler::new(unified_symbol, channel);
+        Ok(routed_book_stream(receiver, assembler))
     }
 
     /// Watches trade updates for a symbol.
@@ -899,65 +700,37 @@ impl BitgetWs {
             self.connect().await?;
         }
 
-        // Subscribe to trades channel
-        self.subscribe_trades(symbol).await?;
-
-        // Create channel for trade updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Trade>>>();
         let symbol_owned = symbol.to_string();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter trade updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a trade message for our symbol
-                if is_trade_message(&msg, &symbol_owned) {
-                    match parse_ws_trades(&msg, market.as_ref()) {
-                        Ok(trades) => {
-                            if tx.send(Ok(trades)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bitget,
+            ProductType::Spot,
+            "trade",
+            Some(symbol),
+            None,
+        ));
+        self.subscribe_trades(symbol).await?;
+        Ok(routed_stream(receiver, move |message| {
+            if is_trade_message(message, &symbol_owned) {
+                parse_ws_trades(message, market.as_ref()).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
-    }
-}
-
-// ============================================================================
-// Stream Wrapper
-// ============================================================================
-
-/// A stream wrapper that converts an mpsc receiver into a futures Stream.
-struct ReceiverStream<T> {
-    receiver: mpsc::UnboundedReceiver<T>,
-}
-
-impl<T> ReceiverStream<T> {
-    fn new(receiver: mpsc::UnboundedReceiver<T>) -> Self {
-        Self { receiver }
-    }
-}
-
-impl<T> Stream for ReceiverStream<T> {
-    type Item = T;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(cx)
+        }))
     }
 }
 
 // ============================================================================
 // Message Type Detection Helpers
 // ============================================================================
+
+fn bitget_orderbook_channel(depth: u32) -> &'static str {
+    match depth {
+        1 => "books1",
+        2..=5 => "books5",
+        6..=50 => "books50",
+        _ => "books",
+    }
+}
 
 /// Check if a WebSocket message is a ticker message for the given symbol.
 fn is_ticker_message(msg: &Value, symbol: &str) -> bool {
@@ -972,6 +745,7 @@ fn is_ticker_message(msg: &Value, symbol: &str) -> bool {
 }
 
 /// Check if a WebSocket message is an orderbook message for the given symbol.
+#[cfg(test)]
 fn is_orderbook_message(msg: &Value, symbol: &str) -> bool {
     if let Some(arg) = msg.get("arg") {
         let channel = arg.get("channel").and_then(|c| c.as_str());
@@ -1010,13 +784,12 @@ fn is_account_message(msg: &Value) -> bool {
     }
 }
 
-/// Check if a WebSocket message is an orders update.
+#[cfg(test)]
 fn is_orders_message(msg: &Value) -> bool {
-    if let Some(arg) = msg.get("arg") {
-        arg.get("channel").and_then(|c| c.as_str()) == Some("orders")
-    } else {
-        false
-    }
+    msg.get("arg")
+        .and_then(|arg| arg.get("channel"))
+        .and_then(JsonValueTrait::as_str)
+        == Some("orders")
 }
 
 /// Format a Bitget symbol (e.g., "BTCUSDT") to unified format (e.g., "BTC/USDT").

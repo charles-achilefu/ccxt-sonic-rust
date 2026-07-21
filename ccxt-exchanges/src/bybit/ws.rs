@@ -5,17 +5,19 @@
 //! (balance, orders) with automatic reconnection.
 
 use crate::bybit::parser::{parse_orderbook, parse_ticker, parse_trade};
+use crate::orderbook_assembler::BybitBookAssembler;
+use crate::ws_routing::{
+    VenueRouteBus, classify_bybit, market_route, routed_book_stream, routed_stream,
+};
 use ccxt_core::error::{Error, Result};
 use ccxt_core::json::JsonValue as Value;
 use ccxt_core::types::{Market, OrderBook, Ticker, Trade};
 use ccxt_core::ws_client::{WsClient, WsConfig, WsConnectionState};
 use ccxt_core::ws_exchange::MessageStream;
-use futures::Stream;
+use ccxt_core::ws_router::{ProductType, Venue};
 use sonic_rs::{JsonContainerTrait, JsonValueTrait};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::RwLock;
 
 /// Default ping interval for Bybit WebSocket (20 seconds).
 /// Bybit requires ping every 20 seconds to keep connection alive.
@@ -33,11 +35,29 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 10;
 pub struct BybitWs {
     /// WebSocket client instance.
     client: Arc<WsClient>,
+    /// Single-reader route-aware fan-out.
+    routes: Arc<VenueRouteBus>,
     /// Active subscriptions.
+    /// Non-authoritative compatibility mirror; replay is owned by `WsClient`.
     subscriptions: Arc<RwLock<Vec<String>>>,
 }
 
 impl BybitWs {
+    async fn send_once(&self, key: String, message: &serde_json::Value) -> Result<()> {
+        let mut unsubscribe = message.clone();
+        if let Some(object) = unsubscribe.as_object_mut() {
+            object.insert("op".into(), serde_json::Value::String("unsubscribe".into()));
+        }
+        self.client
+            .acquire_raw_subscription(key.clone(), message.clone(), Some(unsubscribe))
+            .await?;
+        let mut subscriptions = self.subscriptions.write().await;
+        if !subscriptions.contains(&key) {
+            subscriptions.push(key);
+        }
+        Ok(())
+    }
+
     /// Creates a new Bybit WebSocket client.
     ///
     /// # Arguments
@@ -56,19 +76,28 @@ impl BybitWs {
             ..Default::default()
         };
 
+        let client = Arc::new(WsClient::new(config));
+        let routes = Arc::new(VenueRouteBus::new(
+            Arc::clone(&client),
+            classify_bybit,
+            Venue::Bybit,
+        ));
         Self {
-            client: Arc::new(WsClient::new(config)),
+            client,
+            routes,
             subscriptions: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
     /// Connects to the WebSocket server.
     pub async fn connect(&self) -> Result<()> {
-        self.client.connect().await
+        self.client.connect().await?;
+        self.routes.start().await
     }
 
     /// Disconnects from the WebSocket server.
     pub async fn disconnect(&self) -> Result<()> {
+        self.routes.stop().await;
         self.client.disconnect().await
     }
 
@@ -84,7 +113,7 @@ impl BybitWs {
 
     /// Receives the next message from the WebSocket.
     pub async fn receive(&self) -> Option<Value> {
-        self.client.receive().await
+        self.routes.receive_raw().await
     }
 
     /// Subscribes to a ticker stream.
@@ -103,12 +132,8 @@ impl BybitWs {
             "args": [topic]
         });
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("ticker:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to multiple ticker streams.
@@ -117,22 +142,9 @@ impl BybitWs {
     ///
     /// * `symbols` - List of trading pair symbols (e.g., `["BTCUSDT", "ETHUSDT"]`)
     pub async fn subscribe_tickers(&self, symbols: &[String]) -> Result<()> {
-        let topics: Vec<String> = symbols.iter().map(|s| format!("tickers.{}", s)).collect();
-
-        // json! macro with literal values is infallible
-        #[allow(clippy::disallowed_methods)]
-        let msg = serde_json::json!({
-            "op": "subscribe",
-            "args": topics
-        });
-
-        self.client.send_json(&msg).await?;
-
-        let mut subs = self.subscriptions.write().await;
         for symbol in symbols {
-            subs.push(format!("ticker:{}", symbol));
+            self.subscribe_ticker(symbol).await?;
         }
-
         Ok(())
     }
 
@@ -153,50 +165,28 @@ impl BybitWs {
             self.connect().await?;
         }
 
-        // Subscribe to ticker channels
+        let streams: Vec<_> = symbols
+            .iter()
+            .map(|symbol| {
+                let receiver = self.routes.subscribe(market_route(
+                    Venue::Bybit,
+                    ProductType::Linear,
+                    "tickers",
+                    Some(symbol),
+                    None,
+                ));
+                routed_stream(receiver, |message| {
+                    parse_ws_ticker(message, None).map(|ticker| Some(vec![ticker]))
+                })
+            })
+            .collect();
         self.subscribe_tickers(symbols).await?;
-
-        // Create channel for ticker updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Ticker>>>();
-        let symbols_owned: Vec<String> = symbols.to_vec();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter ticker updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a ticker message for ANY of our symbols
-                if let Some(topic) = msg.get("topic").and_then(|t| t.as_str()) {
-                    if let Some(symbol_part) = topic.strip_prefix("tickers.") {
-                        if symbols_owned.iter().any(|s| s == symbol_part) {
-                            match parse_ws_ticker(&msg, None) {
-                                Ok(ticker) => {
-                                    if tx.send(Ok(vec![ticker])).is_err() {
-                                        break; // Receiver dropped
-                                    }
-                                }
-                                Err(e) => {
-                                    if tx.send(Err(e)).is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        Ok(Box::pin(futures::stream::select_all(streams)))
     }
     /// * `depth` - Orderbook depth (1, 50, 200, or 500)
     pub async fn subscribe_orderbook(&self, symbol: &str, depth: u32) -> Result<()> {
         // Bybit supports orderbook depths: 1, 50, 200, 500
-        let actual_depth = match depth {
-            1 => 1,
-            d if d <= 50 => 50,
-            d if d <= 200 => 200,
-            _ => 500,
-        };
+        let actual_depth = bybit_orderbook_depth(depth);
 
         let topic = format!("orderbook.{}.{}", actual_depth, symbol);
 
@@ -207,12 +197,8 @@ impl BybitWs {
             "args": [topic]
         });
 
-        self.client.send_json(&msg).await?;
-
-        let sub_key = format!("orderbook:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        let sub_key = format!("orderbook:{actual_depth}:{symbol}");
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to a trades stream.
@@ -230,12 +216,8 @@ impl BybitWs {
             "args": [topic]
         });
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("trades:{}", symbol);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Subscribes to a kline/candlestick stream.
@@ -254,12 +236,8 @@ impl BybitWs {
             "args": [topic]
         });
 
-        self.client.send_json(&msg).await?;
-
         let sub_key = format!("kline:{}:{}", symbol, interval);
-        self.subscriptions.write().await.push(sub_key);
-
-        Ok(())
+        self.send_once(sub_key, &msg).await
     }
 
     /// Unsubscribes from a stream.
@@ -268,58 +246,20 @@ impl BybitWs {
     ///
     /// * `stream_name` - Stream identifier to unsubscribe from
     pub async fn unsubscribe(&self, stream_name: String) -> Result<()> {
-        // Parse stream name to determine topic
-        let parts: Vec<&str> = stream_name.split(':').collect();
-        if parts.len() < 2 {
-            return Err(Error::invalid_request(format!(
-                "Invalid stream name: {}",
-                stream_name
-            )));
-        }
-
-        let channel = parts[0];
-        let symbol = parts[1];
-
-        let topic = match channel {
-            "ticker" => format!("tickers.{}", symbol),
-            "orderbook" => format!("orderbook.50.{}", symbol),
-            "trades" => format!("publicTrade.{}", symbol),
-            "kline" => {
-                if parts.len() >= 3 {
-                    format!("kline.{}.{}", parts[2], symbol)
-                } else {
-                    return Err(Error::invalid_request(
-                        "Kline unsubscribe requires interval",
-                    ));
-                }
-            }
-            _ => {
-                return Err(Error::invalid_request(format!(
-                    "Unknown channel: {}",
-                    channel
-                )));
-            }
-        };
-
-        // json! macro with literal values is infallible
-        #[allow(clippy::disallowed_methods)]
-        let msg = serde_json::json!({
-            "op": "unsubscribe",
-            "args": [topic]
-        });
-
-        self.client.send_json(&msg).await?;
-
-        // Remove from subscriptions
+        self.client.release_subscription(&stream_name).await?;
         let mut subs = self.subscriptions.write().await;
         subs.retain(|s| s != &stream_name);
-
         Ok(())
     }
 
     /// Returns the list of active subscriptions.
+    #[allow(clippy::unused_async)]
     pub async fn subscriptions(&self) -> Vec<String> {
-        self.subscriptions.read().await.clone()
+        self.client
+            .subscription_diagnostics()
+            .into_iter()
+            .map(|diagnostic| diagnostic.key)
+            .collect()
     }
 
     /// Watches ticker updates for a symbol.
@@ -364,36 +304,22 @@ impl BybitWs {
             self.connect().await?;
         }
 
-        // Subscribe to ticker channel
-        self.subscribe_ticker(symbol).await?;
-
-        // Create channel for ticker updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Ticker>>();
         let symbol_owned = symbol.to_string();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter ticker updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a ticker message for our symbol
-                if is_ticker_message(&msg, &symbol_owned) {
-                    match parse_ws_ticker(&msg, market.as_ref()) {
-                        Ok(ticker) => {
-                            if tx.send(Ok(ticker)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bybit,
+            ProductType::Linear,
+            "tickers",
+            Some(symbol),
+            None,
+        ));
+        self.subscribe_ticker(symbol).await?;
+        Ok(routed_stream(receiver, move |message| {
+            if is_ticker_message(message, &symbol_owned) {
+                parse_ws_ticker(message, market.as_ref()).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        }))
     }
 
     /// Watches order book updates for a symbol.
@@ -438,38 +364,20 @@ impl BybitWs {
             self.connect().await?;
         }
 
-        // Subscribe to orderbook channel
         let depth = limit.unwrap_or(50);
+        let actual_depth = bybit_orderbook_depth(depth);
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bybit,
+            ProductType::Linear,
+            "orderbook",
+            Some(symbol),
+            Some(actual_depth),
+        ));
         self.subscribe_orderbook(symbol, depth).await?;
-
-        // Create channel for orderbook updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<OrderBook>>();
         let symbol_owned = symbol.to_string();
         let unified_symbol = format_unified_symbol(&symbol_owned);
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter orderbook updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is an orderbook message for our symbol
-                if is_orderbook_message(&msg, &symbol_owned) {
-                    match parse_ws_orderbook(&msg, unified_symbol.clone()) {
-                        Ok(orderbook) => {
-                            if tx.send(Ok(orderbook)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        let assembler = BybitBookAssembler::new(unified_symbol, actual_depth);
+        Ok(routed_book_stream(receiver, assembler))
     }
 
     /// Watches trade updates for a symbol.
@@ -518,65 +426,37 @@ impl BybitWs {
             self.connect().await?;
         }
 
-        // Subscribe to trades channel
-        self.subscribe_trades(symbol).await?;
-
-        // Create channel for trade updates
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Vec<Trade>>>();
         let symbol_owned = symbol.to_string();
-        let client = Arc::clone(&self.client);
-
-        // Spawn task to process messages and filter trade updates
-        tokio::spawn(async move {
-            while let Some(msg) = client.receive().await {
-                // Check if this is a trade message for our symbol
-                if is_trade_message(&msg, &symbol_owned) {
-                    match parse_ws_trades(&msg, market.as_ref()) {
-                        Ok(trades) => {
-                            if tx.send(Ok(trades)).is_err() {
-                                break; // Receiver dropped
-                            }
-                        }
-                        Err(e) => {
-                            if tx.send(Err(e)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+        let receiver = self.routes.subscribe(market_route(
+            Venue::Bybit,
+            ProductType::Linear,
+            "publicTrade",
+            Some(symbol),
+            None,
+        ));
+        self.subscribe_trades(symbol).await?;
+        Ok(routed_stream(receiver, move |message| {
+            if is_trade_message(message, &symbol_owned) {
+                parse_ws_trades(message, market.as_ref()).map(Some)
+            } else {
+                Ok(None)
             }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
-    }
-}
-
-// ============================================================================
-// Stream Wrapper
-// ============================================================================
-
-/// A stream wrapper that converts an mpsc receiver into a futures Stream.
-struct ReceiverStream<T> {
-    receiver: mpsc::UnboundedReceiver<T>,
-}
-
-impl<T> ReceiverStream<T> {
-    fn new(receiver: mpsc::UnboundedReceiver<T>) -> Self {
-        Self { receiver }
-    }
-}
-
-impl<T> Stream for ReceiverStream<T> {
-    type Item = T;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(cx)
+        }))
     }
 }
 
 // ============================================================================
 // Message Type Detection Helpers
 // ============================================================================
+
+fn bybit_orderbook_depth(depth: u32) -> u32 {
+    match depth {
+        1 => 1,
+        2..=50 => 50,
+        51..=200 => 200,
+        _ => 500,
+    }
+}
 
 /// Check if a WebSocket message is a ticker message for the given symbol.
 fn is_ticker_message(msg: &Value, symbol: &str) -> bool {
@@ -591,6 +471,7 @@ fn is_ticker_message(msg: &Value, symbol: &str) -> bool {
 }
 
 /// Check if a WebSocket message is an orderbook message for the given symbol.
+#[cfg(test)]
 fn is_orderbook_message(msg: &Value, symbol: &str) -> bool {
     // Bybit V5 WebSocket orderbook format:
     // {"topic":"orderbook.50.BTCUSDT","type":"snapshot","data":{...},"ts":...}

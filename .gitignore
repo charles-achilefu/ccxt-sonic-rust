@@ -8,7 +8,9 @@ Cargo.lock
 .env.local
 .env.*.local
 
-scripts/
+scripts/*
+!scripts/live-smoke/
+!scripts/live-smoke/*.sh
 
 .vscode/
 .idea/
@@ -51,4 +53,3 @@ docs/
 AGENTS.md
 CLAUDE.md
 GEMINI.md
-
