@@ -81,7 +81,7 @@ pub fn parse_ws_ohlcv(data: &Value) -> Result<OHLCV> {
 
     let timestamp = kline
         .get(&"t")
-        .and_then(|value| value.as_i64())
+        .and_then(sonic_rs::JsonValueTrait::as_i64)
         .ok_or_else(|| Error::from(ParseError::missing_field("t")))?;
 
     let open = kline

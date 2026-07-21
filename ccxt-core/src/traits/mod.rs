@@ -187,10 +187,10 @@ mod tests {
     struct MockFullExchange;
 
     impl PublicExchange for MockFullExchange {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mock_full"
         }
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Mock Full Exchange"
         }
         fn capabilities(&self) -> ExchangeCapabilities {

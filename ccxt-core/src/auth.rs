@@ -694,6 +694,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_jwt_sign_unsupported_algorithm() {
         use serde_json::json;
 
@@ -759,6 +760,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_hash_md5() {
         let result = hash("test", HashAlgorithm::Md5, DigestFormat::Hex).unwrap();
         assert_eq!(result.len(), 32); // MD5 outputs 16 bytes = 32 hex characters

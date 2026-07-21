@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, clippy::useless_vec)]
 //! Stress test suite
 //!
 //! Tests concurrent performance, connection pool management, and memory leak detection.

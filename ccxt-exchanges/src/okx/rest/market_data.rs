@@ -286,7 +286,7 @@ impl Okx {
             }
         }
 
-        trades.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        trades.sort_by_key(|trade| std::cmp::Reverse(trade.timestamp));
 
         Ok(trades)
     }
@@ -356,7 +356,7 @@ impl Okx {
             }
         }
 
-        ohlcv.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        ohlcv.sort_by_key(|candle| candle.timestamp);
 
         Ok(ohlcv)
     }
@@ -431,7 +431,7 @@ impl Okx {
             }
         }
 
-        ohlcv.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        ohlcv.sort_by_key(|candle| candle.timestamp);
 
         Ok(ohlcv)
     }

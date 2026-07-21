@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods)]
+
 use ccxt_core::json::{self, JsonValue};
 use ccxt_exchanges::{binance, bitget, bybit, hyperliquid, okx};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};

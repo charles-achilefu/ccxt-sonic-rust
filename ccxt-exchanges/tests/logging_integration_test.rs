@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, clippy::let_unit_value)]
 //! Logging system end-to-end integration tests
 //!
 //! Verifies logging functionality during actual HTTP requests and exchange operations.

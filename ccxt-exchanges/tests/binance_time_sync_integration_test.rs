@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, clippy::let_and_return)]
 //! Integration tests for Binance Time Sync Optimization
 //!
 //! These tests verify the time synchronization functionality that reduces

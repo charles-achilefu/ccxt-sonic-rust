@@ -75,6 +75,25 @@
 #![allow(clippy::too_many_lines)]
 #![allow(clippy::return_self_not_must_use)]
 #![allow(clippy::unreadable_literal)]
+#![cfg_attr(
+    test,
+    allow(
+        deprecated,
+        clippy::assertions_on_constants,
+        clippy::cast_possible_truncation,
+        clippy::disallowed_methods,
+        clippy::duration_suboptimal_units,
+        clippy::float_cmp,
+        clippy::items_after_statements,
+        clippy::match_same_arms,
+        clippy::needless_lifetimes,
+        clippy::uninlined_format_args,
+        clippy::unnecessary_to_owned,
+        clippy::clone_on_copy,
+        clippy::unused_async,
+        clippy::manual_string_new
+    )
+)]
 
 // Re-exports of external dependencies
 pub use rust_decimal;

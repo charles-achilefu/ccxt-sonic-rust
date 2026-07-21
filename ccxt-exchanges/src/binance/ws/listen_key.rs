@@ -12,14 +12,14 @@ use tokio::task::JoinHandle;
 ///
 /// Binance listen keys expire after 60 minutes. We refresh at 25 minutes
 /// to provide a safety margin and avoid expiration during network delays.
-const LISTEN_KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(25 * 60);
+const LISTEN_KEY_REFRESH_INTERVAL: Duration = Duration::from_mins(25);
 
 /// Maximum age before forcing a new listen key (20 minutes)
 ///
 /// If a listen key is older than this, we create a new one instead of
 /// returning the cached key. This is more conservative than the refresh
 /// interval to handle cases where auto-refresh might have failed.
-const LISTEN_KEY_MAX_AGE: Duration = Duration::from_secs(20 * 60);
+const LISTEN_KEY_MAX_AGE: Duration = Duration::from_mins(20);
 
 /// Maximum number of retry attempts for refresh failures
 const MAX_REFRESH_RETRIES: u32 = 3;
@@ -275,7 +275,7 @@ impl ListenKeyManager {
 
         let created = self.created_at.read().await;
         if let Some(created_time) = *created {
-            created_time.elapsed() < Duration::from_secs(55 * 60)
+            created_time.elapsed() < Duration::from_mins(55)
         } else {
             false
         }

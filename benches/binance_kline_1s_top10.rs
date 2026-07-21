@@ -12,6 +12,7 @@ const DEFAULT_SYMBOLS: &str =
 const DEFAULT_MESSAGES: usize = 600;
 const DEFAULT_CAPTURE_TIMEOUT_SECS: u64 = 180;
 
+#[allow(clippy::disallowed_methods)]
 fn bench_top10_kline_1s(c: &mut Criterion) {
     let symbols = symbols_from_env();
     let target_messages = env_usize("KLINE_CAPTURE_MESSAGES", DEFAULT_MESSAGES);

@@ -417,7 +417,7 @@ impl<'a> SignedRequestBuilder<'a> {
                     if err_str.contains("IP banned") || err_str.contains("418") {
                         self.binance
                             .rate_limiter()
-                            .set_ip_banned(std::time::Duration::from_secs(7200));
+                            .set_ip_banned(std::time::Duration::from_hours(2));
                     }
                     // Check for rate limit errors
                     if let ccxt_core::error::Error::RateLimit { .. } = err {
@@ -443,7 +443,7 @@ impl<'a> SignedRequestBuilder<'a> {
             if api_error.is_ip_banned() {
                 self.binance
                     .rate_limiter()
-                    .set_ip_banned(std::time::Duration::from_secs(7200)); // 2 hours default
+                    .set_ip_banned(std::time::Duration::from_hours(2)); // 2 hours default
             }
             return Err(api_error.into());
         }
@@ -566,7 +566,7 @@ impl<'a> ApiKeyRequestBuilder<'a> {
                     if err_str.contains("IP banned") || err_str.contains("418") {
                         self.binance
                             .rate_limiter()
-                            .set_ip_banned(std::time::Duration::from_secs(7200));
+                            .set_ip_banned(std::time::Duration::from_hours(2));
                     }
                 }
                 return Err(err);
@@ -586,7 +586,7 @@ impl<'a> ApiKeyRequestBuilder<'a> {
             if api_error.is_ip_banned() {
                 self.binance
                     .rate_limiter()
-                    .set_ip_banned(std::time::Duration::from_secs(7200));
+                    .set_ip_banned(std::time::Duration::from_hours(2));
             }
             return Err(api_error.into());
         }

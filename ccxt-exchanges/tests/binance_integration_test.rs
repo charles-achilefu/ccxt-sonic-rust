@@ -1,6 +1,5 @@
 #![allow(deprecated)]
-#![allow(clippy::disallowed_methods)]
-#![allow(deprecated)]
+#![allow(clippy::disallowed_methods, clippy::field_reassign_with_default)]
 //! Binance Integration Tests
 //!
 //! These tests verify the Binance exchange implementation against the real API.

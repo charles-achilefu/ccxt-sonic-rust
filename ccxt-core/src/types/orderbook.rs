@@ -192,12 +192,13 @@ impl OrderBook {
 
     /// Sort bids in descending order (highest price first)
     pub fn sort_bids(&mut self) {
-        self.bids.sort_by(|a, b| b.price.cmp(&a.price));
+        self.bids
+            .sort_by_key(|entry| std::cmp::Reverse(entry.price));
     }
 
     /// Sort asks in ascending order (lowest price first)
     pub fn sort_asks(&mut self) {
-        self.asks.sort_by(|a, b| a.price.cmp(&b.price));
+        self.asks.sort_by_key(|entry| entry.price);
     }
 
     /// Sort both sides

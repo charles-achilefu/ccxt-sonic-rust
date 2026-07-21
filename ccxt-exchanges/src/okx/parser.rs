@@ -276,10 +276,10 @@ pub fn parse_orderbook(data: &Value, symbol: String) -> Result<OrderBook> {
     let mut asks = parse_orderbook_side(&data["asks"])?;
 
     // Sort bids in descending order (highest price first)
-    bids.sort_by(|a, b| b.price.cmp(&a.price));
+    bids.sort_by_key(|entry| std::cmp::Reverse(entry.price));
 
     // Sort asks in ascending order (lowest price first)
-    asks.sort_by(|a, b| a.price.cmp(&b.price));
+    asks.sort_by_key(|entry| entry.price);
 
     Ok(OrderBook {
         symbol,
@@ -690,7 +690,7 @@ fn parse_balance_entry(data: &Value, balances: &mut HashMap<String, BalanceEntry
 ///
 /// # Returns
 ///
-/// Returns a CCXT [`Position`] structure.
+/// Returns a CCXT [`Position`](ccxt_core::types::Position) structure.
 pub fn parse_position(data: &Value, symbol: &str) -> Result<ccxt_core::types::Position> {
     use ccxt_core::types::position::PositionSide;
 
@@ -802,7 +802,7 @@ pub fn parse_position(data: &Value, symbol: &str) -> Result<ccxt_core::types::Po
 ///
 /// # Returns
 ///
-/// Returns a CCXT [`FundingRate`] structure.
+/// Returns a CCXT [`FundingRate`](ccxt_core::types::FundingRate) structure.
 pub fn parse_funding_rate(data: &Value, symbol: &str) -> Result<ccxt_core::types::FundingRate> {
     let funding_rate = parse_f64_field(data, "fundingRate");
     let funding_time = parse_timestamp(data, "fundingTime");
@@ -846,7 +846,7 @@ pub fn parse_funding_rate(data: &Value, symbol: &str) -> Result<ccxt_core::types
 ///
 /// # Returns
 ///
-/// Returns a CCXT [`FundingRateHistory`] structure.
+/// Returns a CCXT [`FundingRateHistory`](ccxt_core::types::FundingRateHistory) structure.
 pub fn parse_funding_rate_history(
     data: &Value,
     symbol: &str,

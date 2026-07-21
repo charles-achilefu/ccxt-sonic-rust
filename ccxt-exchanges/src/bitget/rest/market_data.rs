@@ -201,7 +201,7 @@ impl Bitget {
             }
         }
 
-        trades.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        trades.sort_by_key(|trade| std::cmp::Reverse(trade.timestamp));
         Ok(trades)
     }
 
@@ -253,7 +253,7 @@ impl Bitget {
             }
         }
 
-        ohlcv.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        ohlcv.sort_by_key(|candle| candle.timestamp);
         Ok(ohlcv)
     }
 
@@ -311,7 +311,7 @@ impl Bitget {
             }
         }
 
-        ohlcv.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        ohlcv.sort_by_key(|candle| candle.timestamp);
         Ok(ohlcv)
     }
 }

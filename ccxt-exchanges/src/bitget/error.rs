@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// Bitget error codes and their meanings.
 ///
-/// Reference: https://www.bitget.com/api-doc/common/error-code
+/// Reference: <https://www.bitget.com/api-doc/common/error-code>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BitgetErrorCode {
     /// Invalid API key (40001)

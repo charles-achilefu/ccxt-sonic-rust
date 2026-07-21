@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// OKX error codes and their meanings.
 ///
-/// Reference: https://www.okx.com/docs-v5/en/#error-code
+/// Reference: <https://www.okx.com/docs-v5/en/#error-code>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OkxErrorCode {
     /// Invalid request (50000)

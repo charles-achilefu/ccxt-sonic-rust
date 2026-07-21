@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, dead_code, clippy::clone_on_copy)]
 //! Shared property-based tests for OKX and Bybit exchange implementations.
 //!
 //! These tests verify correctness properties that apply to both exchanges using proptest.

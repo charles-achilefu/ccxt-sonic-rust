@@ -26,7 +26,7 @@ pub struct HttpConfig {
     pub enable_rate_limit: bool,
     /// Optional retry configuration (uses default if `None`)
     pub retry_config: Option<RetryConfig>,
-    /// Maximum response body size in bytes (default: 10MB)
+    /// Maximum response body size in bytes (default: 128MB)
     ///
     /// Responses exceeding this limit will be rejected with an `InvalidRequest` error.
     /// This protects against malicious or abnormal responses that could exhaust memory.
@@ -123,7 +123,7 @@ impl HttpConfig {
         const MAX_REASONABLE_REQUEST_SIZE: usize = 100 * 1024 * 1024;
 
         let mut warnings = Vec::new();
-        let max_timeout = Duration::from_secs(300);
+        let max_timeout = Duration::from_mins(5);
         if self.timeout > max_timeout {
             return Err(ConfigValidationError::too_high(
                 "timeout",

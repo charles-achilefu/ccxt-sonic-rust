@@ -149,11 +149,11 @@ mod tests {
     struct TestExchange;
 
     impl PublicExchange for TestExchange {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "test"
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Test Exchange"
         }
 

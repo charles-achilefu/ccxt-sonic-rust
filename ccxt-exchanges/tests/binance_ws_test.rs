@@ -79,7 +79,7 @@ mod tests {
                     }
                 }
 
-                assert!(tickers.len() > 0);
+                assert!(!tickers.is_empty());
             }
             Err(e) => {
                 println!("✗ watch_tickers failed: {}", e);
@@ -182,7 +182,7 @@ mod tests {
                     println!("  {} - Mark: {:?}", symbol, mark_price.mark_price);
                 }
 
-                assert!(mark_prices.len() > 0);
+                assert!(!mark_prices.is_empty());
             }
             Err(e) => {
                 println!("✗ watch_mark_prices failed: {}", e);

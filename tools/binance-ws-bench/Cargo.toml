@@ -15,6 +15,7 @@ anyhow = { workspace = true }
 crossterm = { version = "0.29.0", features = ["event-stream"], optional = true }
 futures-util = { workspace = true }
 ratatui = { version = "0.30.2", optional = true }
+rustls = { version = "0.23.42", default-features = false, features = ["aws_lc_rs", "std"] }
 serde_json = { workspace = true }
 sonic-rs = { workspace = true }
 tokio = { workspace = true }

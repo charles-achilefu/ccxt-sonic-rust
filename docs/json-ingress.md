@@ -229,7 +229,8 @@ The dashboard consumes public Binance `aggTrade` and one-minute kline streams.
 It shows native Sonic-versus-Serde parse latency, p50/p95/p99, rolling
 sparklines, relative speedup, event-to-receive latency, message throughput, and
 parser/conversion integrity. Press `q`, `Esc`, or Ctrl-C to exit. It requires
-network access but no API credentials.
+network access but no API credentials. Override its default public market-data
+endpoint with `BINANCE_WS_ENDPOINT` when required by the local network.
 
 For a live capture followed by a Criterion replay of ten one-second kline
 streams:

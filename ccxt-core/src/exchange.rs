@@ -561,7 +561,7 @@ pub trait Exchange: Send + Sync {
     ///
     /// True if the symbol exists and is active.
     async fn is_symbol_active(&self, symbol: &str) -> bool {
-        self.market(symbol).await.map(|m| m.active).unwrap_or(false)
+        self.market(symbol).await.is_ok_and(|m| m.active)
     }
 }
 

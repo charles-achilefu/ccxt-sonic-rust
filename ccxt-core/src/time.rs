@@ -812,10 +812,10 @@ impl TimestampUtils {
     }
 }
 
-/// Extension trait for Option<u64> to Option<i64> conversion
+/// Extension trait for `Option<u64>` to `Option<i64>` conversion
 ///
-/// This trait provides convenient methods for converting Option<u64> timestamps
-/// to Option<i64> timestamps during migration. It handles the conversion and
+/// This trait provides convenient methods for converting `Option<u64>` timestamps
+/// to `Option<i64>` timestamps during migration. It handles the conversion and
 /// validation in a single operation.
 ///
 /// # Example
@@ -832,7 +832,7 @@ impl TimestampUtils {
 /// assert_eq!(converted, None);
 /// ```
 pub trait TimestampConversion {
-    /// Convert Option<u64> to Option<i64> with validation
+    /// Convert `Option<u64>` to `Option<i64>` with validation
     fn to_i64(self) -> Result<Option<i64>>;
 }
 

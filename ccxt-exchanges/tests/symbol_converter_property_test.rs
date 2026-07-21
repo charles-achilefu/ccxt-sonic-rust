@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, clippy::unnecessary_to_owned)]
 //! Property-based tests for exchange-specific symbol converters.
 //!
 //! These tests verify the correctness properties defined in the design document

@@ -76,7 +76,7 @@ impl Binance {
         // Status codes: 0 = normal, 1 = system maintenance
         let status_raw = response
             .get("status")
-            .and_then(|value| value.as_i64())
+            .and_then(sonic_rs::JsonValueTrait::as_i64)
             .ok_or_else(|| {
                 Error::from(ParseError::invalid_format(
                     "status",
@@ -103,7 +103,7 @@ impl Binance {
     ///
     /// # Returns
     ///
-    /// Returns a HashMap of [`Market`] structures containing market information.
+    /// Returns a HashMap of [`Market`](ccxt_core::types::Market) structures containing market information.
     ///
     /// # Errors
     ///
@@ -374,7 +374,7 @@ impl Binance {
     ///
     /// # Returns
     ///
-    /// Returns [`OrderBook`] data containing bids and asks.
+    /// Returns [`OrderBook`](ccxt_core::types::OrderBook) data containing bids and asks.
     ///
     /// # Errors
     ///
@@ -471,7 +471,7 @@ impl Binance {
         }
 
         // CCXT convention: trades should be sorted by timestamp descending (newest first)
-        trades.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        trades.sort_by_key(|trade| std::cmp::Reverse(trade.timestamp));
 
         Ok(trades)
     }

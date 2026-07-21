@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods)]
+
 use std::{env, fs, hint::black_box, path::PathBuf};
 
 use ccxt_core::ws_client::WsClient;

@@ -74,6 +74,22 @@
 #![allow(clippy::needless_pass_by_value)]
 #![allow(clippy::redundant_closure)]
 #![allow(clippy::collapsible_if)]
+#![cfg_attr(
+    test,
+    allow(
+        deprecated,
+        clippy::disallowed_methods,
+        clippy::float_cmp,
+        clippy::items_after_statements,
+        clippy::unnecessary_get_then_check,
+        clippy::unnecessary_to_owned,
+        clippy::field_reassign_with_default,
+        clippy::single_char_pattern,
+        clippy::duration_suboptimal_units,
+        clippy::manual_range_contains,
+        clippy::redundant_closure_for_method_calls
+    )
+)]
 
 // Re-export ccxt-core
 pub use ccxt_core;

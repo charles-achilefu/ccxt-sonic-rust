@@ -5,7 +5,7 @@
 //!
 //! ## Overview
 //!
-//! The `WsExchange` trait complements the REST-based [`Exchange`](crate::exchange::Exchange)
+//! The `WsExchange` trait complements the REST-based [`Exchange`]
 //! trait by providing real-time streaming capabilities:
 //!
 //! - **Connection Management**: Connect, disconnect, and monitor WebSocket state

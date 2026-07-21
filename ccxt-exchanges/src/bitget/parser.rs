@@ -256,10 +256,10 @@ pub fn parse_orderbook(data: &Value, symbol: String) -> Result<OrderBook> {
     let mut asks = parse_orderbook_side(&data["asks"])?;
 
     // Sort bids in descending order (highest price first)
-    bids.sort_by(|a, b| b.price.cmp(&a.price));
+    bids.sort_by_key(|entry| std::cmp::Reverse(entry.price));
 
     // Sort asks in ascending order (lowest price first)
-    asks.sort_by(|a, b| a.price.cmp(&b.price));
+    asks.sort_by_key(|entry| entry.price);
 
     Ok(OrderBook {
         symbol,

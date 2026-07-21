@@ -12,7 +12,7 @@
 //! - [`ExpiryDate`]: Futures contract expiry date in YYMMDD format
 //! - [`SymbolMarketType`]: Enum for market types (Spot, Swap, Futures)
 //! - [`ContractType`]: Enum for contract settlement types (Linear, Inverse)
-//! - [`SymbolError`]: Error type for symbol-related operations
+//! - [`SymbolError`](crate::types::symbol::SymbolError): Error type for symbol-related operations
 //!
 //! # Symbol Format
 //!

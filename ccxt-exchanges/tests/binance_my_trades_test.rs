@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, dead_code)]
 //! Binance user trades API integration tests.
 //!
 //! Tests user trade history functionality including subscription and filtering.

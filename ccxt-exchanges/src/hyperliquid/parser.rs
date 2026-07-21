@@ -182,8 +182,8 @@ pub fn parse_orderbook(data: &Value, symbol: String) -> Result<OrderBook> {
     }
 
     // Sort bids descending, asks ascending
-    bids.sort_by(|a, b| b.price.cmp(&a.price));
-    asks.sort_by(|a, b| a.price.cmp(&b.price));
+    bids.sort_by_key(|entry| std::cmp::Reverse(entry.price));
+    asks.sort_by_key(|entry| entry.price);
 
     Ok(OrderBook {
         symbol,

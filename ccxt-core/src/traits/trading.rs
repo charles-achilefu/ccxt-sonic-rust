@@ -281,10 +281,10 @@ mod tests {
     struct MockExchange;
 
     impl PublicExchange for MockExchange {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mock"
         }
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Mock Exchange"
         }
         fn capabilities(&self) -> ExchangeCapabilities {

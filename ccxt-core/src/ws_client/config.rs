@@ -20,7 +20,7 @@ impl Default for BackoffConfig {
     fn default() -> Self {
         Self {
             base_delay: Duration::from_secs(1),
-            max_delay: Duration::from_secs(60),
+            max_delay: Duration::from_mins(1),
             jitter_factor: 0.25,
             multiplier: 2.0,
         }

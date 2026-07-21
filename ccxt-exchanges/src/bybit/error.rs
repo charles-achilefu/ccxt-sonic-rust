@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// Bybit error codes and their meanings.
 ///
-/// Reference: https://bybit-exchange.github.io/docs/v5/error
+/// Reference: <https://bybit-exchange.github.io/docs/v5/error>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BybitErrorCode {
     /// Invalid request (10001)

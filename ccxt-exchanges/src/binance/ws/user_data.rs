@@ -124,7 +124,7 @@ pub fn parse_ws_order(data: &IngressJsonValue) -> Result<Order> {
     let symbol = data.get("s").and_then(|value| value.as_str()).unwrap_or("");
     let order_id = data
         .get("i")
-        .and_then(|value| value.as_i64())
+        .and_then(sonic_rs::JsonValueTrait::as_i64)
         .map(|id| id.to_string())
         .unwrap_or_default();
     let client_order_id = data
@@ -195,8 +195,8 @@ pub fn parse_ws_order(data: &IngressJsonValue) -> Result<Order> {
         _ => None,
     };
 
-    let timestamp = data.get("T").and_then(|value| value.as_i64());
-    let last_trade_timestamp = data.get("T").and_then(|value| value.as_i64());
+    let timestamp = data.get("T").and_then(sonic_rs::JsonValueTrait::as_i64);
+    let last_trade_timestamp = data.get("T").and_then(sonic_rs::JsonValueTrait::as_i64);
 
     Ok(Order {
         id: order_id,
@@ -256,10 +256,13 @@ pub fn parse_ws_trade(data: &IngressJsonValue) -> Result<Trade> {
 
     let id = data
         .get("t")
-        .and_then(|value| value.as_i64())
+        .and_then(sonic_rs::JsonValueTrait::as_i64)
         .map(|v| v.to_string());
 
-    let timestamp = data.get("T").and_then(|value| value.as_i64()).unwrap_or(0);
+    let timestamp = data
+        .get("T")
+        .and_then(sonic_rs::JsonValueTrait::as_i64)
+        .unwrap_or(0);
 
     let price = data
         .get("L")
@@ -306,12 +309,12 @@ pub fn parse_ws_trade(data: &IngressJsonValue) -> Result<Trade> {
 
     let order_id = data
         .get("i")
-        .and_then(|value| value.as_i64())
+        .and_then(sonic_rs::JsonValueTrait::as_i64)
         .map(|v| v.to_string());
 
     let taker_or_maker = data
         .get("m")
-        .and_then(|value| value.as_bool())
+        .and_then(sonic_rs::JsonValueTrait::as_bool)
         .map(|is_maker| {
             if is_maker {
                 TakerOrMaker::Maker

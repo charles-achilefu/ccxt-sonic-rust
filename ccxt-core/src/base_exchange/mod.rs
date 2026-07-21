@@ -64,7 +64,7 @@ impl BaseExchange {
             return Err(Error::invalid_request("connect_timeout cannot be zero"));
         }
 
-        if config.timeout > Duration::from_secs(300) {
+        if config.timeout > Duration::from_mins(5) {
             warn!(
                 timeout_secs = config.timeout.as_secs(),
                 "Request timeout exceeds 5 minutes"
@@ -103,8 +103,7 @@ impl BaseExchange {
         let mut http_client = HttpClient::new(http_config)?;
 
         if config.enable_rate_limit {
-            let rate_config =
-                RateLimiterConfig::new(config.rate_limit, Duration::from_millis(1000));
+            let rate_config = RateLimiterConfig::new(config.rate_limit, Duration::from_secs(1));
             let limiter = RateLimiter::new(rate_config);
             http_client.set_rate_limiter(limiter);
         }

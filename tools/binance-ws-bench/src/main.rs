@@ -161,9 +161,14 @@ impl Drop for TerminalGuard {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let symbol = normalize_symbol(std::env::args().nth(1).as_deref().unwrap_or("btcusdt"))?;
-    let url =
-        format!("wss://stream.binance.com:9443/stream?streams={symbol}@aggTrade/{symbol}@kline_1m");
+    let endpoint = std::env::var("BINANCE_WS_ENDPOINT")
+        .unwrap_or_else(|_| "wss://data-stream.binance.vision".into());
+    let url = format!(
+        "{}/stream?streams={symbol}@aggTrade/{symbol}@kline_1m",
+        endpoint.trim_end_matches('/')
+    );
     let state = Arc::new(Mutex::new(AppState::default()));
     let cancel = CancellationToken::new();
     let reader = tokio::spawn(websocket_loop(url.clone(), state.clone(), cancel.clone()));
@@ -255,6 +260,10 @@ async fn websocket_loop(url: String, state: Arc<Mutex<AppState>>, cancel: Cancel
 
         if cancel.is_cancelled() {
             return;
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
         }
         set_status(&state, "reconnecting in 1s");
         tokio::select! {

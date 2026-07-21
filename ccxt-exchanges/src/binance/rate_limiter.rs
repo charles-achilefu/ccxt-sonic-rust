@@ -342,7 +342,7 @@ impl WeightRateLimiter {
         }
 
         // Reset 1-minute weight if >60s since last update
-        if elapsed > Duration::from_secs(60) {
+        if elapsed > Duration::from_mins(1) {
             self.used_weight_1m.store(0, Ordering::SeqCst);
         }
     }

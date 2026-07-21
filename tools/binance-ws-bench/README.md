@@ -11,7 +11,9 @@ cargo run --release -p ccxt-binance-ws-bench \
 ```
 
 The optional positional argument accepts forms such as `BTC/USDT`, `BTC-USDT`,
-or `btcusdt`. Press `q`, `Esc`, or Ctrl-C to exit.
+or `btcusdt`. Set `BINANCE_WS_ENDPOINT` to override the default public market
+data endpoint (`wss://data-stream.binance.vision`). Press `q`, `Esc`, or Ctrl-C
+to exit.
 
 The dashboard includes:
 
