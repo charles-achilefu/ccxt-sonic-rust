@@ -11,9 +11,11 @@ cargo run --release -p ccxt-binance-ws-bench \
 ```
 
 The optional positional argument accepts forms such as `BTC/USDT`, `BTC-USDT`,
-or `btcusdt`. Set `BINANCE_WS_ENDPOINT` to override the default public market
-data endpoint (`wss://data-stream.binance.vision`). Press `q`, `Esc`, or Ctrl-C
-to exit.
+or `btcusdt`. Set `BINANCE_WS_ENDPOINT` to override the original ccxt-rust
+public endpoint (`wss://stream.binance.com:9443`). The raw parser comparison
+uses the shared managed DNS/DoH/TCP/TLS substrate when
+`CCXT_CONNECTIVITY_CONFIG` is set, while keeping parser timings outside that
+transport work. Press `q`, `Esc`, or Ctrl-C to exit.
 
 The dashboard includes:
 

@@ -14,6 +14,7 @@ tokio-util = { workspace = true }
 futures = { workspace = true }
 futures-util = { workspace = true }
 async-trait = { workspace = true }
+ccxt-connectivity = { workspace = true }
 
 # HTTP client (TLS configured via features)
 reqwest = { workspace = true, default-features = false, features = ["json", "gzip"] }

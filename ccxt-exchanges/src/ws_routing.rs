@@ -90,6 +90,10 @@ impl VenueRouteBus {
             }
         }
     }
+
+    pub(crate) fn unknown_messages(&self) -> u64 {
+        self.router.unknown_messages()
+    }
 }
 
 fn text<'a>(value: &'a JsonValue, key: &str) -> Option<&'a str> {
@@ -165,6 +169,55 @@ fn book_depth(channel: &str) -> Option<u32> {
     channel
         .strip_prefix("books")
         .and_then(|value| value.parse().ok())
+}
+
+/// Classifies Binance combined-stream messages by product, channel, and symbol.
+pub(crate) fn classify_binance(message: &JsonValue) -> Classification {
+    let mut routes = vec![RouteKey::raw(Venue::Binance)];
+    let Some(stream) = text(message, "stream") else {
+        routes.push(RouteKey::unknown(Venue::Binance));
+        return classification(routes, InboundKind::Unknown);
+    };
+    let Some((instrument, suffix)) = stream.split_once('@') else {
+        routes.push(RouteKey::unknown(Venue::Binance));
+        return classification(routes, InboundKind::Unknown);
+    };
+    let (channel, depth) = if suffix.eq_ignore_ascii_case("aggTrade") {
+        ("aggTrade", None)
+    } else if suffix.eq_ignore_ascii_case("ticker") {
+        ("ticker", None)
+    } else if let Some(interval) = suffix.strip_prefix("kline_") {
+        return classification(
+            {
+                routes.push(market_route(
+                    Venue::Binance,
+                    ProductType::Spot,
+                    format!("kline_{interval}"),
+                    Some(instrument),
+                    None,
+                ));
+                routes
+            },
+            InboundKind::Data,
+        );
+    } else if let Some(depth) = suffix
+        .strip_prefix("depth")
+        .and_then(|value| value.split('@').next())
+        .and_then(|value| value.parse::<u32>().ok())
+    {
+        ("depth", Some(depth))
+    } else {
+        routes.push(RouteKey::unknown(Venue::Binance));
+        return classification(routes, InboundKind::Unknown);
+    };
+    routes.push(market_route(
+        Venue::Binance,
+        ProductType::Spot,
+        channel,
+        Some(instrument),
+        depth,
+    ));
+    classification(routes, InboundKind::Data)
 }
 
 /// Classifies OKX public, private, control, and heartbeat messages.

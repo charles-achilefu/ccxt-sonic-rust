@@ -1,0 +1,40 @@
+[package]
+name = "ccxt-connectivity"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+description = "Policy-driven resilient connectivity substrate for CCXT venue connectors"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["hickory-dns"]
+hickory-dns = ["dep:hickory-resolver"]
+doh3 = ["hickory-dns", "hickory-resolver/h3-ring"]
+
+[dependencies]
+async-trait = "0.1"
+futures-util = "0.3"
+hickory-resolver = { version = "0.26.1", default-features = false, features = ["tokio", "system-config", "https-aws-lc-rs", "tls-aws-lc-rs", "quic-aws-lc-rs", "webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = "0.26"
+toml = "1"
+tracing = "0.1"
+webpki-roots = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

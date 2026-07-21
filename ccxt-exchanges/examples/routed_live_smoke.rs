@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use ccxt_core::{ExchangeConfig, ws_exchange::MessageStream, ws_exchange::WsExchange};
 use ccxt_exchanges::{
+    binance::{BinanceEndpointProfile, BinanceRoutedWs},
     bitget::ws::BitgetWs,
     bybit::ws::BybitWs,
     hyperliquid::{HyperLiquid, HyperLiquidOptions},
@@ -63,6 +64,71 @@ async fn smoke_okx() -> Result<()> {
     .await;
     ws.disconnect().await.context("OKX disconnect")?;
     result
+}
+
+async fn smoke_binance() -> Result<()> {
+    let streams = [
+        "btcusdt@aggTrade",
+        "ethusdt@aggTrade",
+        "btcusdt@ticker",
+        "ethusdt@ticker",
+        "btcusdt@kline_1s",
+        "ethusdt@kline_1s",
+        "btcusdt@depth20@100ms",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let ws = BinanceRoutedWs::new(BinanceEndpointProfile::VisionPublicMarketData, streams)?;
+    let trades_btc = ws.watch("btcusdt@aggTrade")?;
+    let trades_eth = ws.watch("ethusdt@aggTrade")?;
+    let ticker_btc = ws.watch("btcusdt@ticker")?;
+    let ticker_btc_duplicate = ws.watch("btcusdt@ticker")?;
+    let ticker_eth = ws.watch("ethusdt@ticker")?;
+    let kline_btc = ws.watch("btcusdt@kline_1s")?;
+    let kline_eth = ws.watch("ethusdt@kline_1s")?;
+    let book_btc = ws.watch("btcusdt@depth20@100ms")?;
+    println!("MODE={} uri={}", ws.mode(), ws.uri());
+    ws.connect()
+        .await
+        .context("Binance shared-routed connect")?;
+    println!(
+        "MODE={} connection_id={} connection_epoch={} readiness={:?}",
+        ws.mode(),
+        ws.connection_id(),
+        ws.connection_epoch(),
+        ws.readiness()
+    );
+    let result = tokio::try_join!(
+        sample("binance", "aggTrade", "BTCUSDT", trades_btc),
+        sample("binance", "aggTrade", "ETHUSDT", trades_eth),
+        sample("binance", "ticker", "BTCUSDT", ticker_btc),
+        sample(
+            "binance",
+            "ticker-duplicate",
+            "BTCUSDT",
+            ticker_btc_duplicate
+        ),
+        sample("binance", "ticker", "ETHUSDT", ticker_eth),
+        sample("binance", "kline_1s", "BTCUSDT", kline_btc),
+        sample("binance", "kline_1s", "ETHUSDT", kline_eth),
+        sample("binance", "depth20", "BTCUSDT", book_btc),
+    );
+    if result.is_ok() {
+        ws.mark_protocol_ready();
+        ws.mark_market_data_flowing();
+    }
+    println!(
+        "MODE={} unknown_frames={} ingress_saturation={} readiness={:?}",
+        ws.mode(),
+        ws.unknown_messages(),
+        ws.ingress_saturation_events(),
+        ws.readiness()
+    );
+    timeout(Duration::from_secs(5), ws.shutdown())
+        .await
+        .context("Binance shared-routed bounded shutdown")?;
+    result?;
+    Ok(())
 }
 
 async fn smoke_bybit() -> Result<()> {
@@ -171,14 +237,22 @@ async fn smoke_hyperliquid() -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .try_init();
     let venue = std::env::args().nth(1).unwrap_or_else(|| "all".into());
     match venue.as_str() {
+        "binance" => smoke_binance().await,
         "okx" => smoke_okx().await,
         "bybit" => smoke_bybit().await,
         "bitget" => smoke_bitget().await,
         "hyperliquid" => smoke_hyperliquid().await,
         "all" => {
-            let (okx, bybit, bitget, hyperliquid) = tokio::join!(
+            let (binance, okx, bybit, bitget, hyperliquid) = tokio::join!(
+                smoke_binance(),
                 smoke_okx(),
                 smoke_bybit(),
                 smoke_bitget(),
@@ -186,6 +260,7 @@ async fn main() -> Result<()> {
             );
             let mut failures = Vec::new();
             for (name, result) in [
+                ("binance", binance),
                 ("okx", okx),
                 ("bybit", bybit),
                 ("bitget", bitget),
@@ -205,6 +280,6 @@ async fn main() -> Result<()> {
                 bail!("routed venue failures: {}", failures.join(","))
             }
         }
-        _ => bail!("venue must be one of: all, okx, bybit, bitget, hyperliquid"),
+        _ => bail!("venue must be one of: all, binance, okx, bybit, bitget, hyperliquid"),
     }
 }

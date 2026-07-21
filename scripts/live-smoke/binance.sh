@@ -4,6 +4,8 @@ set -Eeuo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
 
+echo "MODE=raw-parser-baseline"
+
 export KLINE_CAPTURE_MESSAGES="${KLINE_CAPTURE_MESSAGES:-30}"
 export KLINE_CAPTURE_TIMEOUT_SECS="${KLINE_CAPTURE_TIMEOUT_SECS:-90}"
 

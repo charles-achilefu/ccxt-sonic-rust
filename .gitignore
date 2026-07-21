@@ -28,6 +28,9 @@ target/criterion/
 
 *.log
 
+# Runtime-only venue address books (never commit learned IP history).
+state/connectivity/
+
 tmp/
 temp/
 

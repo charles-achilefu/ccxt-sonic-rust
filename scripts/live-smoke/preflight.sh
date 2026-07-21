@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 endpoints=(
-  data-stream.binance.vision:443
+  stream.binance.com:9443
   ws.okx.com:8443
   stream.bybit.com:443
   ws.bitget.com:443

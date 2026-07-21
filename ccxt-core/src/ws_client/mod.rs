@@ -9,6 +9,7 @@ mod event;
 mod inbound_queue;
 mod message;
 mod reconnect;
+mod startup;
 mod state;
 mod subscription;
 
@@ -22,6 +23,7 @@ pub use event::{WsEvent, WsEventCallback};
 pub use inbound_queue::{BoundedInboundQueue, InboundReceiver, PushOutcome};
 pub use message::WsMessage;
 pub use reconnect::AutoReconnectCoordinator;
+pub use startup::{ConnectionReadiness, WsStartupError};
 pub use state::{WsConnectionState, WsStats, WsStatsSnapshot};
 pub use subscription::{
     Subscription, SubscriptionDiagnostic, SubscriptionManager, SubscriptionStatus,
@@ -29,24 +31,81 @@ pub use subscription::{
 
 use crate::error::{Error, Result};
 use crate::json::{JsonValue, LegacyJsonValue};
+use async_trait::async_trait;
+use ccxt_connectivity::{
+    BoxedIo, ConnectError as ConnectivityError, ConnectionEngine, ConnectionMetadata, FailureClass,
+    ProtocolReadinessHandle, ProtocolSessionFactory, global_engine,
+};
 use derive_more::Debug;
-use futures_util::{SinkExt, StreamExt, stream::SplitSink};
+use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, RwLock, mpsc, watch};
 use tokio::time::{Duration, interval};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    MaybeTlsStream, WebSocketStream, client_async_with_config, connect_async_with_config,
     tungstenite::protocol::{Message, WebSocketConfig},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
-/// Type alias for WebSocket write half.
-#[allow(dead_code)]
-type WsWriter = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+struct ManagedWsSession {
+    stream: WebSocketStream<BoxedIo>,
+    status: u16,
+}
+
+#[derive(Debug, Clone)]
+struct ManagedWsFactory {
+    url: String,
+    websocket_config: WebSocketConfig,
+}
+
+#[async_trait]
+impl ProtocolSessionFactory for ManagedWsFactory {
+    type Session = ManagedWsSession;
+
+    async fn open(
+        &self,
+        _endpoint: &ccxt_connectivity::EndpointConfig,
+        io: BoxedIo,
+        _metadata: &ConnectionMetadata,
+    ) -> std::result::Result<Self::Session, ConnectivityError> {
+        let (stream, response) =
+            client_async_with_config(self.url.as_str(), io, Some(self.websocket_config))
+                .await
+                .map_err(|error| {
+                    let class = match &error {
+                        tokio_tungstenite::tungstenite::Error::Http(response)
+                            if matches!(response.status().as_u16(), 403 | 451) =>
+                        {
+                            FailureClass::HttpBlocked
+                        }
+                        tokio_tungstenite::tungstenite::Error::Http(_) => {
+                            FailureClass::ProtocolHandshake
+                        }
+                        _ => FailureClass::ProtocolHandshake,
+                    };
+                    ConnectivityError::new(class, format!("WebSocket upgrade failed: {error}"))
+                })?;
+        Ok(ManagedWsSession {
+            stream,
+            status: response.status().as_u16(),
+        })
+    }
+}
+
+enum WsTransport {
+    Managed {
+        session: Box<ManagedWsSession>,
+        readiness: Box<ProtocolReadinessHandle>,
+        engine: Arc<ConnectionEngine>,
+        metadata: Box<ConnectionMetadata>,
+    },
+    Legacy(Box<WebSocketStream<MaybeTlsStream<TcpStream>>>),
+}
 
 // Preserve serde_json's effective default recursion ceiling while protecting
 // sonic-rs from deeply nested inputs on the WebSocket runtime thread.
@@ -178,6 +237,106 @@ impl WsClient {
         self.cancel_token.lock().await.clone()
     }
 
+    fn websocket_config(&self) -> WebSocketConfig {
+        let mut websocket_config = WebSocketConfig::default();
+        if let Some(limit) = self.config.max_message_size {
+            websocket_config.max_message_size = Some(limit);
+        }
+        if let Some(limit) = self.config.max_frame_size {
+            websocket_config.max_frame_size = Some(limit);
+        }
+        websocket_config
+    }
+
+    async fn establish_transport(
+        &self,
+        url: &str,
+        websocket_config: WebSocketConfig,
+    ) -> Result<WsTransport> {
+        let parsed = url::Url::parse(url).map_err(|error| {
+            Error::network(WsStartupError::EndpointParse(error.to_string()).to_string())
+        })?;
+        let host = parsed.host_str().ok_or_else(|| {
+            Error::network(WsStartupError::EndpointParse("URL has no host".into()).to_string())
+        })?;
+        let port = parsed.port_or_known_default().ok_or_else(|| {
+            Error::network(WsStartupError::EndpointParse("URL has no port".into()).to_string())
+        })?;
+
+        if let Some(engine) = global_engine()
+            .await
+            .map_err(|error| Error::network(error.to_string()))?
+            && let Some(connector_id) = engine.connector_for_endpoint(host, port)
+        {
+            let connector_id = connector_id.to_owned();
+            let factory = ManagedWsFactory {
+                url: url.to_owned(),
+                websocket_config,
+            };
+            let ready = engine
+                .connect(&connector_id, &factory)
+                .await
+                .map_err(|error| Error::network(error.to_string()))?;
+            return Ok(WsTransport::Managed {
+                session: Box::new(ready.session),
+                readiness: Box::new(ready.readiness),
+                engine,
+                metadata: Box::new(ready.metadata),
+            });
+        }
+
+        let connected = tokio::time::timeout(
+            Duration::from_millis(self.config.connect_timeout),
+            connect_async_with_config(url, Some(websocket_config), false),
+        )
+        .await
+        .map_err(|_| {
+            Error::timeout(
+                WsStartupError::WebSocketUpgradeTimeout(format!(
+                    "connector pipeline exceeded {} ms",
+                    self.config.connect_timeout
+                ))
+                .to_string(),
+            )
+        })?
+        .map_err(|error| Error::network(WsStartupError::from_tungstenite(&error).to_string()))?;
+        Ok(WsTransport::Legacy(Box::new(connected.0)))
+    }
+
+    async fn activate_transport(&self, transport: WsTransport) -> Result<()> {
+        self.connection_epoch.fetch_add(1, Ordering::AcqRel);
+        self.set_state(WsConnectionState::Connected);
+        self.reconnect_count.store(0, Ordering::Release);
+        self.stats.record_connected();
+        match transport {
+            WsTransport::Managed {
+                session,
+                readiness,
+                engine,
+                metadata,
+            } => {
+                let session = *session;
+                let readiness = *readiness;
+                let metadata = *metadata;
+                info!(
+                    connector_id = %metadata.connector_id,
+                    stage_id = %metadata.stage_id,
+                    remote_ip = %metadata.remote_ip,
+                    resolver = ?metadata.resolution_source,
+                    status = session.status,
+                    "Managed WebSocket transport established"
+                );
+                self.start_message_loop(session.stream, Some(readiness), Some((engine, metadata)))
+                    .await;
+            }
+            WsTransport::Legacy(stream) => {
+                info!("Legacy WebSocket transport established");
+                self.start_message_loop(*stream, None, None).await;
+            }
+        }
+        self.resubscribe_all().await
+    }
+
     /// Establishes connection to the WebSocket server.
     #[instrument(
         name = "ws_connect",
@@ -194,48 +353,15 @@ impl WsClient {
 
         let url = self.config.url.clone();
         info!("Initiating WebSocket connection");
-
-        let mut ws_config = WebSocketConfig::default();
-        if let Some(limit) = self.config.max_message_size {
-            ws_config.max_message_size = Some(limit);
-        }
-        if let Some(limit) = self.config.max_frame_size {
-            ws_config.max_frame_size = Some(limit);
-        }
-
-        match tokio::time::timeout(
-            Duration::from_millis(self.config.connect_timeout),
-            connect_async_with_config(&url, Some(ws_config), false),
-        )
-        .await
+        match self
+            .establish_transport(&url, self.websocket_config())
+            .await
         {
-            Ok(Ok((ws_stream, response))) => {
-                info!(
-                    status = response.status().as_u16(),
-                    "WebSocket connection established successfully"
-                );
-
-                self.connection_epoch.fetch_add(1, Ordering::AcqRel);
-                self.set_state(WsConnectionState::Connected);
-                self.reconnect_count.store(0, Ordering::Release);
-                self.stats.record_connected();
-                self.start_message_loop(ws_stream).await;
-                self.resubscribe_all().await?;
-
-                Ok(())
-            }
-            Ok(Err(e)) => {
-                error!(error = %e, "WebSocket connection failed");
+            Ok(transport) => self.activate_transport(transport).await,
+            Err(error) => {
+                error!(error = %error, "WebSocket connection failed");
                 self.set_state(WsConnectionState::Error);
-                Err(Error::network(format!("WebSocket connection failed: {e}")))
-            }
-            Err(_) => {
-                error!(
-                    timeout_ms = self.config.connect_timeout,
-                    "WebSocket connection timeout"
-                );
-                self.set_state(WsConnectionState::Error);
-                Err(Error::timeout("WebSocket connection timeout"))
+                Err(error)
             }
         }
     }
@@ -264,14 +390,6 @@ impl WsClient {
         self.set_state(WsConnectionState::Connecting);
         let url = self.config.url.clone();
 
-        let mut ws_config = WebSocketConfig::default();
-        if let Some(limit) = self.config.max_message_size {
-            ws_config.max_message_size = Some(limit);
-        }
-        if let Some(limit) = self.config.max_frame_size {
-            ws_config.max_frame_size = Some(limit);
-        }
-
         tokio::select! {
             biased;
             () = token.cancelled() => {
@@ -279,30 +397,13 @@ impl WsClient {
                 self.set_state(WsConnectionState::Disconnected);
                 Err(Error::cancelled("WebSocket connection cancelled"))
             }
-            result = tokio::time::timeout(
-                Duration::from_millis(self.config.connect_timeout),
-                connect_async_with_config(&url, Some(ws_config), false),
-            ) => {
+            result = self.establish_transport(&url, self.websocket_config()) => {
                 match result {
-                    Ok(Ok((ws_stream, response))) => {
-                        info!(status = response.status().as_u16(), "WebSocket connected");
-                        self.connection_epoch.fetch_add(1, Ordering::AcqRel);
-                        self.set_state(WsConnectionState::Connected);
-                        self.reconnect_count.store(0, Ordering::Release);
-                        self.stats.record_connected();
-                        self.start_message_loop(ws_stream).await;
-                        self.resubscribe_all().await?;
-                        Ok(())
-                    }
-                    Ok(Err(e)) => {
-                        error!(error = %e, "WebSocket connection failed");
+                    Ok(transport) => self.activate_transport(transport).await,
+                    Err(error) => {
+                        error!(error = %error, "WebSocket connection failed");
                         self.set_state(WsConnectionState::Error);
-                        Err(Error::network(format!("WebSocket connection failed: {e}")))
-                    }
-                    Err(_) => {
-                        error!("WebSocket connection timeout");
-                        self.set_state(WsConnectionState::Error);
-                        Err(Error::timeout("WebSocket connection timeout"))
+                        Err(error)
                     }
                 }
             }
@@ -832,7 +933,39 @@ impl WsClient {
         }
     }
 
-    async fn start_message_loop(&self, ws_stream: WebSocketStream<MaybeTlsStream<TcpStream>>) {
+    fn promote_protocol_readiness(readiness: &mut Option<ProtocolReadinessHandle>) {
+        if let Some(readiness) = readiness.take() {
+            tokio::spawn(async move {
+                if let Err(error) = readiness.mark_ready().await {
+                    warn!(error = %error, "Failed to promote connectivity address after readiness");
+                }
+            });
+        }
+    }
+
+    fn report_connectivity_failure(
+        connectivity: Option<&(Arc<ConnectionEngine>, ConnectionMetadata)>,
+        class: FailureClass,
+    ) {
+        if let Some((engine, metadata)) = connectivity {
+            let engine = Arc::clone(engine);
+            let metadata = metadata.clone();
+            tokio::spawn(async move {
+                if let Err(error) = engine.record_runtime_failure(&metadata, class).await {
+                    warn!(error = %error, "Failed to record connectivity runtime failure");
+                }
+            });
+        }
+    }
+
+    async fn start_message_loop<S>(
+        &self,
+        ws_stream: WebSocketStream<S>,
+        protocol_readiness: Option<ProtocolReadinessHandle>,
+        connectivity: Option<(Arc<ConnectionEngine>, ConnectionMetadata)>,
+    ) where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let (write, mut read) = ws_stream.split();
 
         // Use bounded channel for write operations to prevent memory exhaustion
@@ -873,12 +1006,14 @@ impl WsClient {
         let state_clone = Arc::clone(&state);
         let ws_stats = Arc::clone(&self.stats);
         let read_handle = tokio::spawn(async move {
+            let mut protocol_readiness = protocol_readiness;
             while let Some(msg_result) = read.next().await {
                 match msg_result {
                     Ok(Message::Text(text)) => {
                         ws_stats.record_received(text.len() as u64);
                         match Self::parse_ingress_json(text.as_bytes()) {
                             Ok(json) => {
+                                Self::promote_protocol_readiness(&mut protocol_readiness);
                                 Self::send_with_backpressure(
                                     &inbound_queue,
                                     json,
@@ -900,6 +1035,7 @@ impl WsClient {
                         ws_stats.record_received(data.len() as u64);
                         match Self::parse_ingress_json(data.as_ref()) {
                             Ok(json) => {
+                                Self::promote_protocol_readiness(&mut protocol_readiness);
                                 Self::send_with_backpressure(
                                     &inbound_queue,
                                     json,
@@ -919,8 +1055,17 @@ impl WsClient {
                     }
                     Ok(Message::Pong(_)) => {
                         ws_stats.record_pong();
+                        Self::promote_protocol_readiness(&mut protocol_readiness);
                     }
                     Ok(Message::Close(_)) => {
+                        if WsConnectionState::from_u8(state_clone.load(Ordering::Acquire))
+                            != WsConnectionState::Disconnected
+                        {
+                            Self::report_connectivity_failure(
+                                connectivity.as_ref(),
+                                FailureClass::ApplicationUnavailable,
+                            );
+                        }
                         Self::set_shared_state(
                             &state_clone,
                             &state_tx,
@@ -928,7 +1073,12 @@ impl WsClient {
                         );
                         break;
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        warn!(error = %error, "WebSocket reader failed");
+                        Self::report_connectivity_failure(
+                            connectivity.as_ref(),
+                            FailureClass::ApplicationUnavailable,
+                        );
                         Self::set_shared_state(&state_clone, &state_tx, WsConnectionState::Error);
                         break;
                     }

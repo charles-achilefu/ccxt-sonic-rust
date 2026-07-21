@@ -6,6 +6,11 @@ use std::{
 };
 
 use anyhow::Result;
+use async_trait::async_trait;
+use ccxt_connectivity::{
+    BoxedIo, ConnectError, ConnectionEngine, ConnectionMetadata, EndpointConfig, FailureClass,
+    ProtocolReadinessHandle, ProtocolSessionFactory, global_engine,
+};
 use crossterm::{
     event::{Event, EventStream, KeyCode, KeyEventKind},
     execute,
@@ -22,12 +27,51 @@ use ratatui::{
 };
 use serde_json::Value as LegacyValue;
 use sonic_rs::Value as SonicValue;
-use tokio::time::MissedTickBehavior;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::MissedTickBehavior,
+};
+use tokio_tungstenite::{WebSocketStream, client_async, connect_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 
 const SAMPLE_CAPACITY: usize = 4096;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct ParserSessionFactory {
+    url: String,
+}
+
+#[async_trait]
+impl ProtocolSessionFactory for ParserSessionFactory {
+    type Session = WebSocketStream<BoxedIo>;
+
+    async fn open(
+        &self,
+        _endpoint: &EndpointConfig,
+        io: BoxedIo,
+        _metadata: &ConnectionMetadata,
+    ) -> std::result::Result<Self::Session, ConnectError> {
+        client_async(self.url.as_str(), io)
+            .await
+            .map(|(socket, _)| socket)
+            .map_err(|error| {
+                ConnectError::new(
+                    FailureClass::ProtocolHandshake,
+                    format!("WebSocket upgrade failed: {error}"),
+                )
+            })
+    }
+}
+
+enum ParserSocket {
+    Managed {
+        socket: Box<WebSocketStream<BoxedIo>>,
+        readiness: ProtocolReadinessHandle,
+        engine: Arc<ConnectionEngine>,
+        metadata: ConnectionMetadata,
+    },
+    Legacy(Box<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Feed {
@@ -162,10 +206,11 @@ impl Drop for TerminalGuard {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    eprintln!("MODE=raw-parser-baseline CONNECTIVITY=managed-when-configured");
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let symbol = normalize_symbol(std::env::args().nth(1).as_deref().unwrap_or("btcusdt"))?;
     let endpoint = std::env::var("BINANCE_WS_ENDPOINT")
-        .unwrap_or_else(|_| "wss://data-stream.binance.vision".into());
+        .unwrap_or_else(|_| "wss://stream.binance.com:9443".into());
     let url = format!(
         "{}/stream?streams={symbol}@aggTrade/{symbol}@kline_1m",
         endpoint.trim_end_matches('/')
@@ -233,38 +278,41 @@ async fn websocket_loop(url: String, state: Arc<Mutex<AppState>>, cancel: Cancel
         set_status(&state, "connecting");
         let connection = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(&url)) => result,
+            result = connect_parser_socket(&url) => result,
         };
         match connection {
-            Ok(Ok((mut socket, _))) => {
-                set_status(&state, "connected");
-                loop {
-                    tokio::select! {
-                        _ = cancel.cancelled() => {
-                            let _ = socket.close(None).await;
-                            return;
-                        }
-                        message = socket.next() => match message {
-                            Some(Ok(Message::Text(text))) => benchmark_message(text.as_bytes(), &state),
-                            Some(Ok(Message::Binary(bytes))) => benchmark_message(&bytes, &state),
-                            Some(Ok(Message::Ping(payload))) => {
-                                if socket.send(Message::Pong(payload)).await.is_err() { break; }
-                            }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(_)) => {}
-                            Some(Err(error)) => {
-                                set_status(&state, &format!("socket error: {error}"));
-                                break;
-                            }
-                        }
-                    }
+            Ok(ParserSocket::Managed {
+                socket,
+                readiness,
+                engine,
+                metadata,
+            }) => {
+                set_status(
+                    &state,
+                    &format!(
+                        "connected managed stage={} ip={}",
+                        metadata.stage_id, metadata.remote_ip
+                    ),
+                );
+                if consume_socket(
+                    *socket,
+                    &state,
+                    &cancel,
+                    Some(readiness),
+                    Some((engine, metadata)),
+                )
+                .await
+                {
+                    return;
                 }
             }
-            Ok(Err(error)) => set_status(&state, &format!("connect error: {error}")),
-            Err(_) => set_status(
-                &state,
-                &format!("connect timeout after {}s", CONNECT_TIMEOUT.as_secs()),
-            ),
+            Ok(ParserSocket::Legacy(socket)) => {
+                set_status(&state, "connected legacy");
+                if consume_socket(*socket, &state, &cancel, None, None).await {
+                    return;
+                }
+            }
+            Err(error) => set_status(&state, &format!("connect error: {error:#}")),
         }
 
         if cancel.is_cancelled() {
@@ -279,6 +327,102 @@ async fn websocket_loop(url: String, state: Arc<Mutex<AppState>>, cancel: Cancel
             _ = cancel.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
+    }
+}
+
+async fn connect_parser_socket(url: &str) -> Result<ParserSocket> {
+    let parsed = url::Url::parse(url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("WebSocket URL has no host"))?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| anyhow::anyhow!("WebSocket URL has no port"))?;
+    if let Some(engine) = global_engine().await?
+        && let Some(connector_id) = engine.connector_for_endpoint(host, port)
+    {
+        let connector_id = connector_id.to_owned();
+        let ready = engine
+            .connect(
+                &connector_id,
+                &ParserSessionFactory {
+                    url: url.to_owned(),
+                },
+            )
+            .await?;
+        return Ok(ParserSocket::Managed {
+            socket: Box::new(ready.session),
+            readiness: ready.readiness,
+            engine,
+            metadata: ready.metadata,
+        });
+    }
+
+    let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(url))
+        .await
+        .map_err(|_| anyhow::anyhow!("connect timeout after {}s", CONNECT_TIMEOUT.as_secs()))??;
+    Ok(ParserSocket::Legacy(Box::new(socket)))
+}
+
+async fn consume_socket<S>(
+    mut socket: WebSocketStream<S>,
+    state: &Arc<Mutex<AppState>>,
+    cancel: &CancellationToken,
+    mut readiness: Option<ProtocolReadinessHandle>,
+    connectivity: Option<(Arc<ConnectionEngine>, ConnectionMetadata)>,
+) -> bool
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = socket.close(None).await;
+                return true;
+            }
+            message = socket.next() => match message {
+                Some(Ok(Message::Text(text))) => {
+                    promote_if_valid(text.as_bytes(), &mut readiness);
+                    benchmark_message(text.as_bytes(), state);
+                }
+                Some(Ok(Message::Binary(bytes))) => {
+                    promote_if_valid(&bytes, &mut readiness);
+                    benchmark_message(&bytes, state);
+                }
+                Some(Ok(Message::Ping(payload))) => {
+                    if socket.send(Message::Pong(payload)).await.is_err() { break; }
+                }
+                Some(Ok(Message::Pong(_))) => promote_readiness(&mut readiness),
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(error)) => {
+                    set_status(state, &format!("socket error: {error}"));
+                    break;
+                }
+            }
+        }
+    }
+    if let Some((engine, metadata)) = connectivity {
+        tokio::spawn(async move {
+            let _ = engine
+                .record_runtime_failure(&metadata, FailureClass::ApplicationUnavailable)
+                .await;
+        });
+    }
+    false
+}
+
+fn promote_if_valid(bytes: &[u8], readiness: &mut Option<ProtocolReadinessHandle>) {
+    if sonic_rs::from_slice::<SonicValue>(bytes).is_ok() {
+        promote_readiness(readiness);
+    }
+}
+
+fn promote_readiness(readiness: &mut Option<ProtocolReadinessHandle>) {
+    if let Some(readiness) = readiness.take() {
+        tokio::spawn(async move {
+            let _ = readiness.mark_ready().await;
+        });
     }
 }
 

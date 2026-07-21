@@ -14,6 +14,7 @@ const DEFAULT_CAPTURE_TIMEOUT_SECS: u64 = 180;
 
 #[allow(clippy::disallowed_methods)]
 fn bench_top10_kline_1s(c: &mut Criterion) {
+    eprintln!("MODE=raw-parser-baseline");
     let symbols = symbols_from_env();
     let target_messages = env_usize("KLINE_CAPTURE_MESSAGES", DEFAULT_MESSAGES);
     let timeout_secs = env_u64("KLINE_CAPTURE_TIMEOUT_SECS", DEFAULT_CAPTURE_TIMEOUT_SECS);
@@ -63,8 +64,8 @@ fn bench_top10_kline_1s(c: &mut Criterion) {
 }
 
 async fn capture(stream_path: &str, target: usize, timeout_secs: u64) -> Vec<Vec<u8>> {
-    let endpoint = env::var("BINANCE_WS_ENDPOINT")
-        .unwrap_or_else(|_| "wss://data-stream.binance.vision".into());
+    let endpoint =
+        env::var("BINANCE_WS_ENDPOINT").unwrap_or_else(|_| "wss://stream.binance.com:9443".into());
     let url = format!("{}{stream_path}", endpoint.trim_end_matches('/'));
     eprintln!("endpoint: {url}");
 

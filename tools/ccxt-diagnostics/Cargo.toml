@@ -1,0 +1,16 @@
+[package]
+name = "ccxt-diagnostics"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+ccxt-core = { path = "../../ccxt-core" }
+ccxt-exchanges = { path = "../../ccxt-exchanges" }
+futures-util = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+url = { workspace = true }

@@ -60,6 +60,7 @@ tokio-stream = "0.1.18"
 
 [dev-dependencies]
 tokio-test = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 wiremock = "0.6"
 criterion = { workspace = true }
 dotenvy = { workspace = true }

@@ -1,0 +1,179 @@
+schema_version = 1
+
+[global]
+max_concurrent_connects = 32
+cache_file = "state/connectivity/address-book-v1.json"
+
+[global.cache]
+enabled = true
+persist = true
+stale_while_revalidate_ms = 600000
+stale_if_error_ms = 3600000
+hard_expiry_ms = 86400000
+max_addresses_per_key = 16
+
+[global.happy_eyeballs]
+cold_stagger_ms = 200
+reconnect_stagger_ms = 50
+max_parallel_attempts = 3
+prefer_last_successful_family = true
+
+[global.reconnect]
+max_total_attempts_per_cycle = 8
+base_backoff_ms = 250
+max_backoff_ms = 10000
+decorrelated_jitter = true
+stable_success_ms = 30000
+
+[global.breaker]
+failure_threshold = 3
+cooldown_ms = 15000
+half_open_max_probes = 1
+
+[resolvers.system]
+kind = "system"
+timeout_ms = 2500
+assumed_ttl_ms = 60000
+
+[resolvers.cloudflare_doh]
+kind = "doh"
+bootstrap_ips = ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]
+server_name = "cloudflare-dns.com"
+path = "/dns-query"
+timeout_ms = 2500
+dnssec = false
+
+[resolvers.google_doh]
+kind = "doh"
+bootstrap_ips = ["8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"]
+server_name = "dns.google"
+path = "/dns-query"
+timeout_ms = 2500
+dnssec = false
+
+[resolvers.quad9_dot]
+kind = "dot"
+bootstrap_ips = ["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"]
+server_name = "dns.quad9.net"
+timeout_ms = 2500
+dnssec = false
+
+[routes.direct]
+kind = "direct"
+
+[policies.resilient_public]
+[[policies.resilient_public.stages]]
+id = "direct-system"
+endpoint = "primary"
+route = "direct"
+resolver = "system"
+use_success_cache = true
+max_attempts = 2
+failure_threshold = 2
+cooldown_ms = 10000
+connect_timeout_ms = 4000
+tls_timeout_ms = 6000
+protocol_timeout_ms = 8000
+fallback_on = ["dns_timeout", "dns_no_records", "dns_nx_domain", "dns_refused", "dns_other", "tcp_timeout", "tcp_refused", "network_unreachable", "tcp_reset", "tls_handshake", "http_blocked", "application_unavailable"]
+
+[[policies.resilient_public.stages]]
+id = "direct-cloudflare-doh"
+endpoint = "primary"
+route = "direct"
+resolver = "cloudflare_doh"
+use_success_cache = true
+max_attempts = 2
+failure_threshold = 2
+cooldown_ms = 15000
+connect_timeout_ms = 4000
+tls_timeout_ms = 6000
+protocol_timeout_ms = 8000
+fallback_on = ["dns_timeout", "dns_no_records", "dns_nx_domain", "dns_refused", "dns_other", "tcp_timeout", "tcp_refused", "network_unreachable", "tcp_reset", "tls_handshake", "http_blocked", "application_unavailable"]
+
+[[policies.resilient_public.stages]]
+id = "direct-google-doh"
+endpoint = "primary"
+route = "direct"
+resolver = "google_doh"
+use_success_cache = true
+max_attempts = 1
+failure_threshold = 1
+cooldown_ms = 20000
+connect_timeout_ms = 4000
+tls_timeout_ms = 6000
+protocol_timeout_ms = 8000
+fallback_on = ["dns_timeout", "dns_no_records", "dns_nx_domain", "dns_refused", "dns_other", "tcp_timeout", "tcp_refused", "network_unreachable", "tcp_reset", "tls_handshake", "http_blocked", "application_unavailable"]
+
+[[policies.resilient_public.stages]]
+id = "direct-quad9-dot"
+endpoint = "primary"
+route = "direct"
+resolver = "quad9_dot"
+use_success_cache = true
+max_attempts = 1
+failure_threshold = 1
+cooldown_ms = 30000
+connect_timeout_ms = 4000
+tls_timeout_ms = 6000
+protocol_timeout_ms = 8000
+fallback_on = ["dns_timeout", "dns_no_records", "dns_nx_domain", "dns_refused", "dns_other", "tcp_timeout", "tcp_refused", "network_unreachable", "tcp_reset", "tls_handshake", "http_blocked", "application_unavailable"]
+
+[connectors."binance.spot.public"]
+enabled = true
+policy = "resilient_public"
+network_scope = "default-egress"
+cache_file = "state/connectivity/binance-spot-public.json"
+[connectors."binance.spot.public".endpoints.primary]
+host = "stream.binance.com"
+port = 9443
+tls = true
+tls_server_name = "stream.binance.com"
+alpn = ["http/1.1"]
+
+[connectors."okx.public"]
+enabled = true
+policy = "resilient_public"
+network_scope = "default-egress"
+cache_file = "state/connectivity/okx-public.json"
+[connectors."okx.public".endpoints.primary]
+host = "ws.okx.com"
+port = 8443
+tls = true
+tls_server_name = "ws.okx.com"
+alpn = ["http/1.1"]
+
+[connectors."bybit.public"]
+enabled = true
+policy = "resilient_public"
+network_scope = "default-egress"
+cache_file = "state/connectivity/bybit-public.json"
+[connectors."bybit.public".endpoints.primary]
+host = "stream.bybit.com"
+port = 443
+tls = true
+tls_server_name = "stream.bybit.com"
+alpn = ["http/1.1"]
+
+[connectors."bitget.public"]
+enabled = true
+policy = "resilient_public"
+network_scope = "default-egress"
+cache_file = "state/connectivity/bitget-public.json"
+[connectors."bitget.public".endpoints.primary]
+host = "ws.bitget.com"
+port = 443
+tls = true
+tls_server_name = "ws.bitget.com"
+alpn = ["http/1.1"]
+
+[connectors."hyperliquid.public"]
+enabled = true
+policy = "resilient_public"
+network_scope = "default-egress"
+cache_file = "state/connectivity/hyperliquid-public.json"
+[connectors."hyperliquid.public".endpoints.primary]
+host = "api.hyperliquid.xyz"
+port = 443
+tls = true
+tls_server_name = "api.hyperliquid.xyz"
+alpn = ["http/1.1"]
